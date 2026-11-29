@@ -14,6 +14,12 @@ import pytest
 
 def _install_astrbot_stubs():
     """Install lightweight astrbot stubs defensively when running outside AstrBot."""
+    try:
+        import astrbot.core.agent.message  # noqa: F401
+        import astrbot.api.message_components  # noqa: F401
+        return
+    except ImportError:
+        pass
 
     def _ensure_pkg(name: str) -> types.ModuleType:
         mod = sys.modules.get(name)
