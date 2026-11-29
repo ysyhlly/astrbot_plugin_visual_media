@@ -37,7 +37,21 @@ from .media_policy import (
 
 JOINT_REPLY_KEY = "stealer_joint_reply_v1"
 MEME_HISTORY_LABEL = "已发送表情包的历史资料（非正文）"
-NO_CANDIDATE_MATERIAL = "[本轮表情候选资料] 无可用现成表情；按统一视觉表达规则选择文字或可用生图工具。"
+NO_CANDIDATE_MATERIAL = (
+    "[本轮表情候选资料] 无可用现成表情；直接自然文字回复或按需调用生图工具，不要写 [MEME:编号]。"
+)
+
+_LEADING_CONTROL_TAG_RE = re.compile(
+    r"^\s*\[\s*(?:"
+    r"(?P<silent>SILENT)"
+    r"|(?P<meme>MEME)\s*[:：]\s*(?P<meme_raw>[^\]\r\n]*)"
+    r"|(?P<poke>POKE)(?:\s*[:：]\s*(?P<poke_raw>[^\]\r\n]*))?"
+    r")\s*\]",
+    re.IGNORECASE,
+)
+_LEGACY_REPLY_PLAN_HINT_RE = re.compile(
+    r"""["'](?:reply_mode|meme_id)["']\s*:"""
+)
 
 _DEFAULT_PREVIEW_MAX_SIZE = DEFAULT_PREVIEW_MAX_SIZE
 _DEFAULT_PREVIEW_FORMAT = DEFAULT_PREVIEW_FORMAT
@@ -137,11 +151,76 @@ def _visible_reply_text(text):
 
 
 def _looks_like_joint_plan(raw):
+    stripped = str(raw or "").strip()
     return (
-        raw.startswith(("{", "["))
-        or raw.lower().startswith("```json")
-        or re.search(r"""["']meme_id["']\s*:""", raw) is not None
+        (stripped.startswith("{") or stripped.lower().startswith("```json"))
+        and _LEGACY_REPLY_PLAN_HINT_RE.search(stripped) is not None
     )
+
+
+def _sanitize_narration(raw: str, *, max_inner_chars: int = 118) -> str:
+    """Normalize narration into a single-line full-width parenthesized string (<= 120 chars)."""
+    lines = [line.strip() for line in str(raw or "").splitlines() if line.strip()]
+    text = " ".join(lines).strip()
+    while len(text) >= 2 and (
+        (text.startswith("（") and text.endswith("）"))
+        or (text.startswith("(") and text.endswith(")"))
+    ):
+        text = text[1:-1].strip()
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    if len(text) > max_inner_chars:
+        limit = max(1, max_inner_chars - 1)
+        clipped = text[:limit].rstrip("，,、;；:： ")
+        text = (clipped or text[:limit]) + "…"
+    return f"（{text}）"
+
+
+def parse_prefix_tags(completion: str) -> dict:
+    """Parse leading control tags ([MEME:<id>], [POKE[:<uid>]], [SILENT]) from a reply."""
+    rest = str(completion or "").lstrip("\ufeff")
+    has_tags = False
+    has_silent = False
+    has_poke = False
+    poke_target_uid = ""
+    has_meme = False
+    meme_id: int | None = None
+    meme_raw = ""
+
+    while True:
+        match = _LEADING_CONTROL_TAG_RE.match(rest)
+        if not match:
+            break
+        has_tags = True
+        if match.group("silent") is not None:
+            has_silent = True
+        elif match.group("meme") is not None:
+            if not has_meme:
+                has_meme = True
+                meme_raw = (match.group("meme_raw") or "").strip()
+                if meme_raw.isascii() and meme_raw.isdigit():
+                    parsed_id = int(meme_raw)
+                    meme_id = parsed_id if parsed_id >= 1 else None
+                else:
+                    meme_id = None
+        elif match.group("poke") is not None:
+            if not has_poke:
+                has_poke = True
+                poke_target_uid = (match.group("poke_raw") or "").strip()
+        rest = rest[match.end() :]
+
+    body = rest.lstrip(" \t\r\n") if has_tags else str(completion or "")
+    return {
+        "has_tags": has_tags,
+        "has_silent": has_silent,
+        "has_poke": has_poke,
+        "poke_target_uid": poke_target_uid,
+        "has_meme": has_meme,
+        "meme_id": meme_id,
+        "meme_raw": meme_raw,
+        "body": body,
+    }
 
 
 def clear_preview_cache() -> None:
@@ -577,12 +656,15 @@ class JointMemePlan:
     _unified_media_choice_v1 = True
     _reply_modes_v1 = True
     _reply_actions_v1 = True
+    _poke_combos_v1 = True
+    _prefix_tag_protocol_v1 = True
 
     def __init__(self, plugin, event, candidates, *, prepared=False):
         self.plugin, self.event = plugin, event
         self.reply_mode = self.requested_reply_mode = "text"
         self.reply_reason = "plain_reply"
         self.narration = ""
+        self.poke_target_uid = ""
         self.behavior = getattr(plugin, "media_behavior", None)
         if self.behavior:
             self.behavior.bind(event)
@@ -592,176 +674,13 @@ class JointMemePlan:
                 )(event, candidates)
         self.candidates = [dict(item) for item in candidates[:5]]
 
-    def resolve(self, completion):
-        if not isinstance(completion, str) or not completion.strip():
-            raise ValueError("invalid_joint_meme_plan")
-        offered = getattr(self, "_offered_ids", None)
-        has_candidates = bool(self.candidates if offered is None else offered)
-        raw = completion.strip().lstrip("\ufeff")
-        if raw.startswith("```") and raw.endswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        try:
-            plan = json.loads(raw)
-        except (ValueError, TypeError) as exc:
-            ordinary = not _looks_like_joint_plan(raw) and not _looks_like_joint_plan(
-                completion.strip()
-            )
-            if (
-                not has_candidates
-                and re.search(r"""["'](?:text|meme_id|reply_mode)["']\s*:""", raw)
-                is None
-            ):
-                ordinary = True
-            if ordinary:
-                completion = _visible_reply_text(completion)
-                if not completion.strip():
-                    raise ValueError("empty_text_reply")
-                mode = (
-                    "generate"
-                    if self.event.get_extra("visual_media_generation_requested", False)
-                    else "text"
-                )
-                record_selection(self.event, mode, "plain_reply", len(self.candidates))
-                logger.info(
-                    "[Stealer] joint_reply outcome=text_only format=plain chars=%d candidates=%d",
-                    len(completion),
-                    len(self.candidates),
-                )
-                return completion, []
-            logger.warning(
-                "[Stealer] joint_reply outcome=invalid_plan format=malformed_json chars=%d candidates=%d",
-                len(completion),
-                len(self.candidates),
-            )
-            raise ValueError("invalid_joint_meme_plan") from exc
-        if not has_candidates and (
-            not isinstance(plan, dict)
-            or (
-                "meme_id" not in plan
-                and "media" not in plan
-                and "reply_mode" not in plan
-            )
-        ):
-            # No joint format was requested: user-requested JSON is ordinary text.
-            mode = (
-                "generate"
-                if self.event.get_extra("visual_media_generation_requested", False)
-                else "text"
-            )
-            record_selection(
-                self.event, mode, "user_requested_format", len(self.candidates)
-            )
-            return completion, []
-        if not isinstance(plan, dict) or not isinstance(plan.get("text"), str):
-            raise ValueError("invalid_joint_meme_plan")
-        text, number = plan["text"], plan.get("meme_id")
-        narration = plan.get("narration", "")
-        if not isinstance(narration, str):
-            raise ValueError("invalid_reply_narration")
-        explicit = "reply_mode" in plan
-        if explicit:
-            selected_mode = plan["reply_mode"]
-            if selected_mode not in ("text", "meme_only", "text_meme", "poke", "silent"):
-                raise ValueError("invalid_reply_mode")
-            poke_supported = getattr(self.event, "_cd_reply_poke_supported_v1", False) is True
-            if (
-                (selected_mode in ("text", "poke", "silent") and number is not None)
-                or (selected_mode in ("meme_only", "poke", "silent") and text.strip())
-                or (selected_mode in ("text", "text_meme") and not text.strip())
-                or (selected_mode == "poke" and not poke_supported)
-                or (
-                    selected_mode in ("meme_only", "text_meme")
-                    and type(number) is not int
-                )
-                or (selected_mode != "silent" and narration.strip())
-            ):
-                raise ValueError("invalid_reply_mode_plan")
-            if selected_mode == "silent":
-                narration = narration.strip()
-                if not narration or len(narration.splitlines()) != 1:
-                    raise ValueError("invalid_reply_narration")
-                while len(narration) >= 2 and (
-                    (narration.startswith("（") and narration.endswith("）"))
-                    or (narration.startswith("(") and narration.endswith(")"))
-                ):
-                    narration = narration[1:-1].strip()
-                if not narration:
-                    raise ValueError("invalid_reply_narration")
-                narration = f"（{narration}）"
-                if len(narration) > 120:
-                    raise ValueError("invalid_reply_narration")
-                self.reply_mode = "narration"
-                self.requested_reply_mode = "silent"
-                self.reply_reason = "model_silent_narration"
-                self.narration = narration
-            else:
-                self.reply_mode = self.requested_reply_mode = selected_mode
-                self.reply_reason = "model_selected_" + selected_mode
-            if selected_mode in ("silent", "poke"):
-                if self.event.get_extra("visual_media_generation_requested", False):
-                    raise ValueError(
-                        "silent_after_generation"
-                        if selected_mode == "silent"
-                        else "poke_after_generation"
-                    )
-                record_selection(
-                    self.event,
-                    "narration" if selected_mode == "silent" else "poke",
-                    self.reply_reason,
-                    len(self.candidates),
-                )
-                return "", []
-            plan["media"] = (
-                "meme" if selected_mode in ("meme_only", "text_meme") else "text"
-            )
-        else:
-            legacy_mode = plan.get("media", "meme" if number is not None else "text")
-            self.reply_mode = self.requested_reply_mode = (
-                ("text_meme" if text.strip() else "meme_only")
-                if legacy_mode == "meme" and number is not None
-                else "text"
-            )
-            self.reply_reason = "legacy_reply"
-        text = _visible_reply_text(text)
-        if explicit and self.reply_mode == "text_meme" and not text.strip():
-            raise ValueError("empty_text_reply")
-        if (
-            not text.strip()
-            and self.reply_mode == "text"
-            and not self.event.get_extra("visual_media_generation_requested", False)
-        ):
-            raise ValueError("empty_text_reply")
-        if self.event.get_extra("visual_media_generation_requested", False):
-            self.reply_mode = "text"
-            record_selection(
-                self.event, "generate", "native_generation_tool", len(self.candidates)
-            )
-            return text, []
-        mode = plan.get("media", "meme" if number is not None else "text")
-        if mode not in ("text", "meme", "generate"):
-            raise ValueError("invalid_media_choice")
-        if mode == "generate":
-            record_selection(
-                self.event,
-                "text",
-                "generation_without_tool_rejected",
-                len(self.candidates),
-            )
-            return "这轮还没有生成图片。", []
-        if mode == "text":
-            record_selection(
-                self.event, "text", "model_selected_text", len(self.candidates)
-            )
-            return text, []
-        if number is None:
-            record_selection(
-                self.event, "text", "no_meme_selected", len(self.candidates)
-            )
-            return text, []
-        if type(number) is not int or not 1 <= number <= len(self.candidates):
-            raise ValueError("invalid_joint_meme_candidate")
-        if offered is not None and number not in offered:
-            raise ValueError("invalid_joint_meme_candidate")
+    def _reset_resolution_state(self):
+        self.reply_mode = self.requested_reply_mode = "text"
+        self.reply_reason = "plain_reply"
+        self.narration = ""
+        self.poke_target_uid = ""
+
+    def _build_meme_chain(self, number: int, text: str, *, explicit: bool):
         selected = self.candidates[number - 1]
         path = selected["path"]
 
@@ -782,29 +701,8 @@ class JointMemePlan:
             )
 
         if not current():
-            if explicit:
-                self.reply_mode = "text" if text.strip() else "silent"
-                self.reply_reason = "meme_unavailable"
-                record_selection(
-                    self.event, self.reply_mode, self.reply_reason, len(self.candidates)
-                )
-                return text, []
-            if self.behavior and getattr(
-                self.behavior, "reason_prepared", self.behavior.reason
-            )(self.event, selected):
-                self.reply_mode = "text"
-                self.reply_reason = "preference_or_repeat_guard"
-                record_selection(
-                    self.event,
-                    "text",
-                    "preference_or_repeat_guard",
-                    len(self.candidates),
-                )
-                return text or "换个方式陪你聊。", []
-            raise ValueError("joint_meme_candidate_unavailable")
-        record_selection(
-            self.event, "meme", "model_selected_candidate", len(self.candidates)
-        )
+            return None, selected
+
         chain = MessageChain(
             ([Plain(text)] if text.strip() else []) + [Image(file=path)]
         )
@@ -851,6 +749,410 @@ class JointMemePlan:
                 )
 
         chain._cd_media_success_v1 = confirmed
+        return chain, selected
+
+    def _resolve_prefix_tags(self, parsed: dict, offered):
+        has_silent = parsed["has_silent"]
+        has_poke = parsed["has_poke"]
+        poke_uid = parsed["poke_target_uid"]
+        has_meme = parsed["has_meme"]
+        meme_id = parsed["meme_id"]
+        raw_body = parsed["body"]
+        cleaned_text = _visible_reply_text(raw_body) if raw_body else ""
+        has_text = bool(cleaned_text.strip())
+        poke_supported = getattr(self.event, "_cd_reply_poke_supported_v1", False) is True
+        generation_requested = bool(
+            self.event.get_extra("visual_media_generation_requested", False)
+        )
+
+        if has_silent:
+            self.requested_reply_mode = "silent"
+            if generation_requested:
+                raise ValueError("silent_after_generation")
+            if has_meme or has_poke:
+                self.reply_mode = "silent"
+                self.reply_reason = "model_selected_silent"
+                self.narration = ""
+                record_selection(
+                    self.event, "silent", self.reply_reason, len(self.candidates)
+                )
+                return "", []
+            narration = _sanitize_narration(cleaned_text) if has_text else ""
+            if narration:
+                self.reply_mode = "narration"
+                self.reply_reason = "model_silent_narration"
+                self.narration = narration
+                record_selection(
+                    self.event, "narration", self.reply_reason, len(self.candidates)
+                )
+                return "", []
+            self.reply_mode = "silent"
+            self.reply_reason = "model_selected_silent"
+            self.narration = ""
+            record_selection(
+                self.event, "silent", self.reply_reason, len(self.candidates)
+            )
+            return "", []
+
+        effective_poke = has_poke and poke_supported
+        self.poke_target_uid = poke_uid if effective_poke else ""
+
+        if has_poke and has_meme and has_text:
+            self.requested_reply_mode = "poke_text"
+        elif has_poke and has_meme:
+            self.requested_reply_mode = "poke_meme"
+        elif has_poke and has_text:
+            self.requested_reply_mode = "poke_text"
+        elif has_poke:
+            self.requested_reply_mode = "poke"
+        elif has_meme and has_text:
+            self.requested_reply_mode = "text_meme"
+        else:
+            self.requested_reply_mode = "meme_only"
+
+        if generation_requested:
+            if effective_poke and not has_text and not has_meme:
+                raise ValueError("poke_after_generation")
+            if effective_poke and has_meme and not has_text:
+                raise ValueError("poke_meme_after_generation")
+            self.reply_mode = "text"
+            self.poke_target_uid = ""
+            self.reply_reason = "native_generation_tool"
+            record_selection(
+                self.event, "generate", "native_generation_tool", len(self.candidates)
+            )
+            return (cleaned_text if has_text else ""), []
+
+        if has_meme:
+            valid_candidate = (
+                type(meme_id) is int
+                and 1 <= meme_id <= len(self.candidates)
+                and (offered is None or meme_id in offered)
+            )
+            chain = None
+            if valid_candidate:
+                chain, _selected = self._build_meme_chain(
+                    meme_id, cleaned_text, explicit=True
+                )
+            if chain is None:
+                fallback_reason = (
+                    "meme_unavailable" if valid_candidate else "invalid_meme_id_fallback"
+                )
+                self.reply_reason = fallback_reason
+                if effective_poke and has_text:
+                    self.reply_mode = "poke_text"
+                    record_selection(
+                        self.event, "poke", fallback_reason, len(self.candidates)
+                    )
+                    return cleaned_text, []
+                if effective_poke:
+                    self.reply_mode = "poke"
+                    record_selection(
+                        self.event, "poke", fallback_reason, len(self.candidates)
+                    )
+                    return "", []
+                if has_text:
+                    self.reply_mode = "text"
+                    record_selection(
+                        self.event, "text", fallback_reason, len(self.candidates)
+                    )
+                    return cleaned_text, []
+                self.reply_mode = "silent"
+                record_selection(
+                    self.event, "silent", fallback_reason, len(self.candidates)
+                )
+                return "", []
+
+            if effective_poke and has_text:
+                self.reply_mode = "poke_text"
+                self.reply_reason = "model_selected_poke_text_meme"
+            elif effective_poke:
+                self.reply_mode = "poke_meme"
+                self.reply_reason = "model_selected_poke_meme"
+            elif has_text:
+                self.reply_mode = "text_meme"
+                self.reply_reason = (
+                    "poke_unsupported_fallback" if has_poke else "model_selected_text_meme"
+                )
+            else:
+                self.reply_mode = "meme_only"
+                self.reply_reason = (
+                    "poke_unsupported_fallback" if has_poke else "model_selected_meme_only"
+                )
+            record_selection(
+                self.event, "meme", self.reply_reason, len(self.candidates)
+            )
+            return "", [chain]
+
+        # Only [POKE] / [POKE:<uid>] without [MEME:<id>]
+        if effective_poke:
+            if has_text:
+                self.reply_mode = "poke_text"
+                self.reply_reason = "model_selected_poke_text"
+                record_selection(
+                    self.event, "poke", self.reply_reason, len(self.candidates)
+                )
+                return cleaned_text, []
+            self.reply_mode = "poke"
+            self.reply_reason = "model_selected_poke"
+            record_selection(
+                self.event, "poke", self.reply_reason, len(self.candidates)
+            )
+            return "", []
+
+        # [POKE] requested when poke_supported is False
+        self.reply_reason = "poke_unsupported_fallback"
+        if has_text:
+            self.reply_mode = "text"
+            record_selection(
+                self.event, "text", self.reply_reason, len(self.candidates)
+            )
+            return cleaned_text, []
+        self.reply_mode = "silent"
+        record_selection(
+            self.event, "silent", self.reply_reason, len(self.candidates)
+        )
+        return "", []
+
+    def _resolve_plain_text(self, completion: str):
+        cleaned = _visible_reply_text(completion)
+        if not cleaned.strip():
+            raise ValueError("empty_text_reply")
+        mode = (
+            "generate"
+            if self.event.get_extra("visual_media_generation_requested", False)
+            else "text"
+        )
+        self.reply_mode = self.requested_reply_mode = "text"
+        self.reply_reason = "plain_reply"
+        record_selection(self.event, mode, "plain_reply", len(self.candidates))
+        logger.info(
+            "[Stealer] joint_reply outcome=text_only format=plain chars=%d candidates=%d",
+            len(cleaned),
+            len(self.candidates),
+        )
+        return cleaned, []
+
+    def resolve(self, completion):
+        if not isinstance(completion, str) or not completion.strip():
+            raise ValueError("invalid_joint_meme_plan")
+        self._reset_resolution_state()
+        offered = getattr(self, "_offered_ids", None)
+
+        parsed_tags = parse_prefix_tags(completion)
+        if parsed_tags["has_tags"]:
+            return self._resolve_prefix_tags(parsed_tags, offered)
+
+        raw = completion.strip().lstrip("\ufeff")
+        if raw.startswith("```") and raw.endswith("```"):
+            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        try:
+            plan = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            if _looks_like_joint_plan(raw) or _looks_like_joint_plan(completion.strip()):
+                logger.warning(
+                    "[Stealer] joint_reply outcome=invalid_plan format=malformed_json chars=%d candidates=%d",
+                    len(completion),
+                    len(self.candidates),
+                )
+                raise ValueError("invalid_joint_meme_plan") from exc
+            return self._resolve_plain_text(completion)
+
+        is_legacy_plan = isinstance(plan, dict) and (
+            "reply_mode" in plan
+            or ("text" in plan and ("meme_id" in plan or "media" in plan))
+        )
+        if not is_legacy_plan:
+            # User-requested JSON or code block without protocol keys is ordinary text.
+            mode = (
+                "generate"
+                if self.event.get_extra("visual_media_generation_requested", False)
+                else "text"
+            )
+            self.reply_mode = self.requested_reply_mode = "text"
+            self.reply_reason = "user_requested_format"
+            record_selection(
+                self.event, mode, "user_requested_format", len(self.candidates)
+            )
+            return completion, []
+
+        if not isinstance(plan.get("text"), str):
+            raise ValueError("invalid_joint_meme_plan")
+        text, number = plan["text"], plan.get("meme_id")
+        narration = plan.get("narration", "")
+        if not isinstance(narration, str):
+            raise ValueError("invalid_reply_narration")
+        raw_poke_target = plan.get("poke_target_uid")
+        if raw_poke_target is not None and not isinstance(raw_poke_target, str):
+            raise ValueError("invalid_reply_mode_plan")
+        poke_target_uid = raw_poke_target.strip() if isinstance(raw_poke_target, str) else ""
+        explicit = "reply_mode" in plan
+        poke_modes = ("poke", "poke_text", "poke_meme")
+        if explicit:
+            selected_mode = plan["reply_mode"]
+            if selected_mode not in (
+                "text",
+                "meme_only",
+                "text_meme",
+                "poke",
+                "poke_text",
+                "poke_meme",
+                "silent",
+            ):
+                raise ValueError("invalid_reply_mode")
+            poke_supported = (
+                getattr(self.event, "_cd_reply_poke_supported_v1", False) is True
+            )
+            if (
+                (selected_mode not in poke_modes and poke_target_uid)
+                or (
+                    selected_mode in ("text", "poke", "poke_text", "silent")
+                    and number is not None
+                )
+                or (
+                    selected_mode in ("meme_only", "poke", "poke_meme", "silent")
+                    and text.strip()
+                )
+                or (
+                    selected_mode in ("text", "text_meme", "poke_text")
+                    and not text.strip()
+                )
+                or (selected_mode in poke_modes and not poke_supported)
+                or (
+                    selected_mode in ("meme_only", "text_meme", "poke_meme")
+                    and type(number) is not int
+                )
+                or (selected_mode != "silent" and narration.strip())
+            ):
+                raise ValueError("invalid_reply_mode_plan")
+            if selected_mode == "silent":
+                if self.event.get_extra("visual_media_generation_requested", False):
+                    raise ValueError("silent_after_generation")
+                self.requested_reply_mode = "silent"
+                cleaned_narration = _sanitize_narration(narration) if narration.strip() else ""
+                if cleaned_narration:
+                    self.reply_mode = "narration"
+                    self.reply_reason = "model_silent_narration"
+                    self.narration = cleaned_narration
+                    record_selection(
+                        self.event, "narration", self.reply_reason, len(self.candidates)
+                    )
+                else:
+                    self.reply_mode = "silent"
+                    self.reply_reason = "model_selected_silent"
+                    self.narration = ""
+                    record_selection(
+                        self.event, "silent", self.reply_reason, len(self.candidates)
+                    )
+                return "", []
+
+            self.reply_mode = self.requested_reply_mode = selected_mode
+            self.reply_reason = "model_selected_" + selected_mode
+            if selected_mode in poke_modes:
+                self.poke_target_uid = poke_target_uid
+            if selected_mode == "poke":
+                if self.event.get_extra("visual_media_generation_requested", False):
+                    raise ValueError("poke_after_generation")
+                record_selection(
+                    self.event, "poke", self.reply_reason, len(self.candidates)
+                )
+                return "", []
+            if selected_mode == "poke_text":
+                if self.event.get_extra("visual_media_generation_requested", False):
+                    raise ValueError("poke_text_after_generation")
+                text = _visible_reply_text(text)
+                if not text.strip():
+                    raise ValueError("empty_text_reply")
+                record_selection(
+                    self.event, "poke", self.reply_reason, len(self.candidates)
+                )
+                return text, []
+            if selected_mode == "poke_meme" and self.event.get_extra(
+                "visual_media_generation_requested", False
+            ):
+                raise ValueError("poke_meme_after_generation")
+            plan["media"] = (
+                "meme"
+                if selected_mode in ("meme_only", "text_meme", "poke_meme")
+                else "text"
+            )
+        else:
+            legacy_mode = plan.get("media", "meme" if number is not None else "text")
+            self.reply_mode = self.requested_reply_mode = (
+                ("text_meme" if text.strip() else "meme_only")
+                if legacy_mode == "meme" and number is not None
+                else "text"
+            )
+            self.reply_reason = "legacy_reply"
+        text = _visible_reply_text(text)
+        if explicit and self.reply_mode == "text_meme" and not text.strip():
+            raise ValueError("empty_text_reply")
+        if (
+            not text.strip()
+            and self.reply_mode == "text"
+            and not self.event.get_extra("visual_media_generation_requested", False)
+        ):
+            raise ValueError("empty_text_reply")
+        if self.event.get_extra("visual_media_generation_requested", False):
+            self.reply_mode = "text"
+            self.poke_target_uid = ""
+            record_selection(
+                self.event, "generate", "native_generation_tool", len(self.candidates)
+            )
+            return text, []
+        mode = plan.get("media", "meme" if number is not None else "text")
+        if mode not in ("text", "meme", "generate"):
+            raise ValueError("invalid_media_choice")
+        if mode == "generate":
+            record_selection(
+                self.event,
+                "text",
+                "generation_without_tool_rejected",
+                len(self.candidates),
+            )
+            return "这轮还没有生成图片。", []
+        if mode == "text":
+            record_selection(
+                self.event, "text", "model_selected_text", len(self.candidates)
+            )
+            return text, []
+        if number is None:
+            record_selection(
+                self.event, "text", "no_meme_selected", len(self.candidates)
+            )
+            return text, []
+        if type(number) is not int or not 1 <= number <= len(self.candidates):
+            raise ValueError("invalid_joint_meme_candidate")
+        if offered is not None and number not in offered:
+            raise ValueError("invalid_joint_meme_candidate")
+        chain, selected = self._build_meme_chain(number, text, explicit=explicit)
+        if chain is None:
+            if explicit:
+                if self.reply_mode == "poke_meme":
+                    self.reply_mode = "poke"
+                else:
+                    self.reply_mode = "text" if text.strip() else "silent"
+                self.reply_reason = "meme_unavailable"
+                record_selection(
+                    self.event, self.reply_mode, self.reply_reason, len(self.candidates)
+                )
+                return text, []
+            if self.behavior and getattr(
+                self.behavior, "reason_prepared", self.behavior.reason
+            )(self.event, selected):
+                self.reply_mode = "text"
+                self.reply_reason = "preference_or_repeat_guard"
+                record_selection(
+                    self.event,
+                    "text",
+                    "preference_or_repeat_guard",
+                    len(self.candidates),
+                )
+                return text or "换个方式陪你聊。", []
+            raise ValueError("joint_meme_candidate_unavailable")
+        record_selection(
+            self.event, "meme", "model_selected_candidate", len(self.candidates)
+        )
         return "", [chain]
 
 
