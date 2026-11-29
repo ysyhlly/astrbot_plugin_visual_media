@@ -84,9 +84,17 @@ def _install_astrbot_stubs():
             def __init__(self, file=""):
                 self.file = file
 
+            @staticmethod
+            def fromFileSystem(path):
+                return path
+
         comp_mod.Image = Image
 
     _ensure_pkg("astrbot.core")
+    _ensure_pkg("astrbot.core.platform")
+    msg_sess_mod = _ensure_mod("astrbot.core.platform.message_session")
+    if not hasattr(msg_sess_mod, "MessageSession"):
+        msg_sess_mod.MessageSession = SimpleNamespace(from_str=lambda s: s)
     _ensure_pkg("astrbot.core.agent")
     agent_msg_mod = _ensure_mod("astrbot.core.agent.message")
     if not hasattr(agent_msg_mod, "TextPart"):
