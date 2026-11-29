@@ -58,11 +58,11 @@ def test_selection_prompt_static_and_turn_context_dynamic(reply_modes, poke_supp
         reply_modes=reply_modes,
         preview_gated=True,
     )
-    assert "本轮没有可用现成表情候选" in ctx0
+    assert "本轮无可用现成表情候选" in ctx0
     assert "本轮未直接暴露生图工具" in ctx0
-    assert "本轮有 3 张现成表情候选" in ctx3 and "前 2 张附有预览图" in ctx3
-    assert "本轮通过会话筛选的生图工具：gemini_image_generation" in ctx3
-    assert "仅提供文字元数据" in ctx_gated
+    assert "本轮表情候选编号：1、2、3" in ctx3 and "前 2 张附预览图" in ctx3
+    assert "本轮可用生图工具：gemini_image_generation" in ctx3
+    assert "文字元数据" in ctx_gated
 
 
 @pytest.mark.asyncio
