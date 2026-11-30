@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.6.0 — 2026-12-01
+
+- **轻量前缀标签联合回复协议**：`joint_reply.py` 与 `media_policy.py` 升级为纯文字默认 + `[MEME:<id>]` / `[POKE]` / `[SILENT]` 前缀标签解析（完整保留旧版 JSON 协议回退与元数据清理）。
+- **Wave 1–3 创作与治理**：新增一键角色表情包套组、`/make_meme`、pHash 去重与众包策展界面、氛围切换抑制（`vibe_transition`）、多风格系列画作与表情演化 API。
+- **稳定性与 2GB 低内存优化**：修复生成提示去重、动态机器人名称与 FAISS 重连，优化启动惰性导入并同步 `series_panels.py` Star stub 修复。
+
 ## 0.5.0 — 2026-11-26
 
 - **正式版发布（GA）**：整合全部 `0.5.0-rc.x` `serve-image`/SSRF 安全加固、在途媒体保护、FAISS 锁解耦、`rank-bm25` 依赖声明与热重载修复。
