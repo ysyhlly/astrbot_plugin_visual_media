@@ -1,7 +1,7 @@
 name: astrbot_plugin_visual_media
 display_name: 群间视觉 · Visual Media
-desc: 群间系列视觉表达插件（原名「视觉工坊」）：一站式整合表情包收集检索、多模态生图改图、角色参考形象与媒体偏好策略，支持独立部署或与群间及群间世界深度联动。
-version: 0.6.0
+desc: 群间 v2 视觉表达扩展：整合表情包收集与混合检索、统一表情切图器、角色参考形象与多模态生图改图。
+version: 2.5.2+local.20261226.1
 author: ysyhlly
 repo: https://github.com/ysyhlly/astrbot_plugin_visual_media
 astrbot_version: ">=4.29.4,<5"
@@ -12,8 +12,4 @@ support_platforms:
   - discord
   - telegram
   - weixin_oc
-
-views:
-  - name: workshop
-    title: 视觉工坊
-# source-commit: $Format:%H$
+logo: cover.png

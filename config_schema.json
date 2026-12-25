@@ -1,0 +1,1202 @@
+{
+  "version": "2.0",
+  "groups": [
+    {
+      "id": "collect_dedup",
+      "title": "表情收集与去重",
+      "description": "控制聊天自动收图、感知哈希视觉去重、容量淘汰与外部资源包导入限额。",
+      "icon": "download",
+      "items": [
+        {
+          "key": "auto_collect_stickers",
+          "type": "bool",
+          "default": false,
+          "label": "自动收集聊天中的表情包",
+          "hint": "开启后按群聊策略自动收录消息里的图片表情并执行 SHA-256 与 pHash 去重。",
+          "tier": "basic"
+        },
+        {
+          "key": "sticker_intake",
+          "type": "string",
+          "default": "legacy",
+          "label": "自动收图方式",
+          "options": ["legacy", "persona_qq"],
+          "labels": {
+            "legacy": "原有收集与复核",
+            "persona_qq": "按人设精选 QQ 群表情"
+          },
+          "hint": "人设精选仅检查群聊中带 QQ 表情标记的当前图片。本地模型确认符合当前角色的表达习惯后，通用图可跨群，群内梗仅原群可用。不确定的直接跳过，已有待审图不变。",
+          "tier": "basic"
+        },
+        {
+          "key": "sticker_intake_personas",
+          "type": "list",
+          "default": [],
+          "label": "允许精选收图的人设 ID",
+          "hint": "仅列表内的人设可在精选模式收图。空列表暂停精选收图。",
+          "tier": "advanced"
+        },
+        {
+          "key": "steal_mode",
+          "type": "string",
+          "default": "probability",
+          "label": "收图触发模式",
+          "hint": "按概率抽样收录或按冷却间隔收录。",
+          "options": [
+            "probability",
+            "cooldown"
+          ],
+          "labels": {
+            "probability": "按概率抽样",
+            "cooldown": "按冷却间隔"
+          },
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "steal_chance",
+          "type": "float",
+          "default": 0.3,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "label": "自动收图概率",
+          "hint": "概率模式下每张候选表情触发收录的概率（0~1）。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "phash_hamming_threshold",
+          "type": "int",
+          "default": 20,
+          "min": 0,
+          "max": 64,
+          "step": 1,
+          "label": "视觉去重汉明距离阈值",
+          "hint": "dHash 汉明距离小于等于该值视为视觉重复图（越小越严格）。",
+          "tier": "basic"
+        },
+        {
+          "key": "similar_demotion_enabled",
+          "type": "bool",
+          "default": true,
+          "label": "降低相似图片排序",
+          "hint": "检索与选图时自动压低与近期已发图视觉相似的候选权重。",
+          "tier": "advanced"
+        },
+        {
+          "key": "similar_distance",
+          "type": "int",
+          "default": 8,
+          "min": 0,
+          "max": 64,
+          "step": 1,
+          "label": "相似图降权指纹距离",
+          "hint": "触发近期相似图降权的感知哈希距离上限。",
+          "tier": "advanced"
+        },
+        {
+          "key": "content_filtration",
+          "type": "bool",
+          "default": false,
+          "label": "启用入库内容审核",
+          "hint": "自动收图时要求视觉模型先过滤违规或广告图片。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "audit_required",
+          "type": "bool",
+          "default": true,
+          "label": "自动收录需人工复核",
+          "hint": "用于原有收集方式和手动切图。人设精选使用独立的本地审核，只保存高置信表情。",
+          "tier": "advanced"
+        },
+        {
+          "key": "steal_pool_capacity",
+          "type": "int",
+          "default": 200,
+          "min": 10,
+          "max": 5000,
+          "step": 10,
+          "label": "待审核池容量上限",
+          "hint": "待审核图片达到该数量时暂停自动收录。保留已有图片，手动操作不受限。",
+          "tier": "advanced"
+        },
+        {
+          "key": "qqofficial_steal_mode",
+          "type": "string",
+          "default": "cdn_only",
+          "label": "QQ 官方平台收图策略",
+          "options": [
+            "all_images",
+            "cdn_only",
+            "gif_only"
+          ],
+          "labels": {
+            "all_images": "全部图片",
+            "cdn_only": "仅 CDN 表情图",
+            "gif_only": "仅动图 GIF"
+          },
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "vision_provider_id",
+          "type": "string",
+          "default": "",
+          "label": "表情标注视觉模型 ID",
+          "hint": "人设精选只接受群间当前已校验的本地视觉路由。留空、非本地或不可用时跳过收图。",
+          "tier": "advanced"
+        },
+        {
+          "key": "max_reg_num",
+          "type": "int",
+          "default": 100,
+          "min": 20,
+          "max": 20000,
+          "step": 10,
+          "label": "通用表情库自动淘汰上限",
+          "hint": "超出上限时按低使用率逐步淘汰非收藏表情。",
+          "tier": "advanced"
+        },
+        {
+          "key": "max_disk_mb",
+          "type": "int",
+          "default": 256,
+          "min": 16,
+          "max": 4096,
+          "step": 16,
+          "label": "正式图库磁盘上限（MB）",
+          "tier": "advanced"
+        },
+        {
+          "key": "max_pending_disk_mb",
+          "type": "int",
+          "default": 128,
+          "min": 16,
+          "max": 2048,
+          "step": 16,
+          "label": "待审核池磁盘上限（MB）",
+          "hint": "达到上限或新图片超过剩余空间时跳过自动收录。待审核图片不占用正式图库的额度。",
+          "tier": "advanced"
+        },
+        {
+          "key": "eviction_usage_weight",
+          "type": "float",
+          "default": 0.7,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "label": "淘汰评分低使用权重",
+          "hint": "权重越高越优先保留常用表情，淘汰冷门旧图。",
+          "tier": "advanced"
+        },
+        {
+          "key": "upload_max_mb",
+          "type": "int",
+          "default": 20,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "label": "单张图片上传上限（MB）",
+          "tier": "advanced"
+        },
+        {
+          "key": "external_sources_enabled",
+          "type": "bool",
+          "default": true,
+          "label": "允许外部表情包源导入",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "external_source_allow_http",
+          "type": "bool",
+          "default": false,
+          "label": "允许明文 HTTP 外部源",
+          "hint": "仅在受信任局域网环境开启，默认强制 HTTPS。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "external_source_default_review",
+          "type": "bool",
+          "default": false,
+          "label": "外部导入默认进入待审核",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "external_source_max_items",
+          "type": "int",
+          "default": 2000,
+          "min": 50,
+          "max": 20000,
+          "step": 50,
+          "label": "单个外部源最大收录张数",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "external_source_max_image_mb",
+          "type": "int",
+          "default": 32,
+          "min": 1,
+          "max": 64,
+          "step": 1,
+          "label": "外部单图体积上限（MB）",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "crowd_curation_threshold",
+          "type": "int",
+          "default": 2,
+          "min": 1,
+          "max": 20,
+          "step": 1,
+          "label": "群聊众包审图成票阈值",
+          "hint": "群成员投票达到该票数即可通过待审表情。",
+          "tier": "advanced",
+          "planned": true
+        }
+      ]
+    },
+    {
+      "id": "search_send",
+      "title": "语义检索与发送策略",
+      "description": "配置混合检索、向量模型、表情发送频率、防重复窗口与发图节奏。",
+      "icon": "search",
+      "items": [
+        {
+          "key": "default_sticker_frequency",
+          "type": "string",
+          "default": "auto",
+          "label": "默认表情包发送频率",
+          "hint": "控制回复时附带表情包的默认积极程度。",
+          "options": [
+            "auto",
+            "less",
+            "more",
+            "off"
+          ],
+          "labels": {
+            "auto": "自动",
+            "less": "较少",
+            "more": "较多",
+            "off": "关闭"
+          },
+          "tier": "basic"
+        },
+        {
+          "key": "auto_send_meme",
+          "type": "bool",
+          "default": true,
+          "label": "自动随聊发送表情包",
+          "hint": "允许在合适对话语境下主动附带匹配表情包。",
+          "tier": "basic"
+        },
+        {
+          "key": "meme_chance",
+          "type": "float",
+          "default": 0.2,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.05,
+          "label": "常规对话附带表情概率",
+          "hint": "自动模式下触发附加表情的基础概率（0~1）。",
+          "tier": "basic",
+          "planned": true
+        },
+        {
+          "key": "enable_embedding_search",
+          "type": "bool",
+          "default": true,
+          "label": "启用语义向量混合检索",
+          "hint": "融合词法 BM25 与向量余弦相似度（不可用时自动平滑回退词法检索）。",
+          "tier": "basic"
+        },
+        {
+          "key": "embedding_provider_id",
+          "type": "string",
+          "default": "",
+          "label": "向量嵌入提供商 ID",
+          "hint": "留空则自动复用群间核心默认配置的嵌入模型。",
+          "tier": "basic"
+        },
+        {
+          "key": "smart_meme_selection",
+          "type": "bool",
+          "default": true,
+          "label": "启用智能表情择优",
+          "hint": "综合图上文字、标签、角色与场景短句进行多信号加权排序。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "sim_weight_preset",
+          "type": "string",
+          "default": "balanced",
+          "label": "词法匹配权重预设",
+          "options": [
+            "balanced",
+            "keyword",
+            "semantic",
+            "strict"
+          ],
+          "labels": {
+            "balanced": "均衡",
+            "keyword": "偏重关键词",
+            "semantic": "偏重语义",
+            "strict": "严格精准"
+          },
+          "tier": "advanced"
+        },
+        {
+          "key": "enable_natural_emotion_analysis",
+          "type": "bool",
+          "default": true,
+          "label": "启用自然语境情绪理解",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "emotion_analysis_provider_id",
+          "type": "string",
+          "default": "",
+          "label": "语境情绪分析模型 ID",
+          "hint": "留空复用核心主模型。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "emotion_analysis_prompt",
+          "type": "string",
+          "default": "",
+          "label": "自定义情绪分析提示词",
+          "hint": "留空使用内置中文梗语境分析模板。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "repeat_guard_enabled",
+          "type": "bool",
+          "default": true,
+          "label": "跨回合防重复发图",
+          "hint": "基于发送回执抑制短时间内重复发出相同或近似表情。",
+          "tier": "basic"
+        },
+        {
+          "key": "repeat_window_seconds",
+          "type": "int",
+          "default": 1800,
+          "min": 0,
+          "max": 86400,
+          "step": 60,
+          "label": "同图防重复时间窗口（秒）",
+          "tier": "advanced"
+        },
+        {
+          "key": "recent_receipts",
+          "type": "int",
+          "default": 12,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "label": "回执去重参考条数",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "less_interval_seconds",
+          "type": "int",
+          "default": 180,
+          "min": 0,
+          "max": 7200,
+          "step": 30,
+          "label": "少发模式最短发图间隔（秒）",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "auto_meme_cancel_on_new_message",
+          "type": "bool",
+          "default": true,
+          "label": "新消息打断待发延迟表情",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "send_meme_as_qq_sticker",
+          "type": "bool",
+          "default": true,
+          "label": "优先以 QQ 表情形态发送",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "send_meme_as_gif",
+          "type": "bool",
+          "default": false,
+          "label": "静态表情转为 GIF 发送",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "meme_send_delay",
+          "type": "float",
+          "default": 5.0,
+          "min": 0.0,
+          "max": 60.0,
+          "step": 0.5,
+          "label": "回复后发表情延迟（秒）",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "meme_send_char_delay",
+          "type": "float",
+          "default": 0.0,
+          "min": 0.0,
+          "max": 1.0,
+          "step": 0.02,
+          "label": "按字数附加延迟（秒/字）",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "model_request_interval",
+          "type": "float",
+          "default": 5.0,
+          "min": 0.0,
+          "max": 60.0,
+          "step": 0.5,
+          "label": "视觉/标注请求最小间隔（秒）",
+          "tier": "advanced",
+          "planned": true
+        }
+      ]
+    },
+    {
+      "id": "splitter",
+      "title": "智能切图参数",
+      "description": "统一轻量化表情包切图器的默认模式、透明抠图容差、边距与网格预设。",
+      "icon": "scissors",
+      "items": [
+        {
+          "key": "enable_sticker_split",
+          "type": "bool",
+          "default": true,
+          "label": "启用表情包自动切图",
+          "tier": "basic"
+        },
+        {
+          "key": "default_split_mode",
+          "type": "string",
+          "default": "auto",
+          "label": "默认切图模式",
+          "options": [
+            "auto",
+            "grid",
+            "contour"
+          ],
+          "labels": {
+            "auto": "自动判定",
+            "grid": "规则网格切分",
+            "contour": "连通轮廓切分"
+          },
+          "tier": "basic"
+        },
+        {
+          "key": "sticker_grid",
+          "type": "string",
+          "default": "4x4",
+          "label": "默认网格切分预设",
+          "hint": "生成多格表情合图或网格切图时默认参考的行列规格（如 3x3、4x4）。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "split_transparent_default",
+          "type": "bool",
+          "default": true,
+          "label": "切图默认导出透明底 PNG",
+          "tier": "advanced"
+        },
+        {
+          "key": "split_bg_tolerance",
+          "type": "int",
+          "default": 24,
+          "min": 0,
+          "max": 100,
+          "step": 2,
+          "label": "背景泛洪容差（0~100）",
+          "hint": "控制白底/纯色背景识别的色差容忍度。",
+          "tier": "advanced"
+        },
+        {
+          "key": "split_padding_px",
+          "type": "int",
+          "default": 4,
+          "min": 0,
+          "max": 40,
+          "step": 1,
+          "label": "单张裁切保留外边距（像素）",
+          "tier": "advanced"
+        },
+        {
+          "key": "split_max_grid",
+          "type": "int",
+          "default": 6,
+          "min": 2,
+          "max": 12,
+          "step": 1,
+          "label": "自动网格搜索最大行列数",
+          "tier": "advanced"
+        },
+        {
+          "key": "split_min_area_ratio",
+          "type": "float",
+          "default": 0.004,
+          "min": 0.0005,
+          "max": 0.05,
+          "step": 0.0005,
+          "label": "轮廓噪点最小面积占比",
+          "tier": "advanced"
+        },
+        {
+          "key": "enable_sticker_zip",
+          "type": "bool",
+          "default": false,
+          "label": "允许切图结果打包 ZIP",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "split_vision_provider_id",
+          "type": "string",
+          "default": "",
+          "label": "辅助行列检测视觉提供商 ID",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "split_vision_model",
+          "type": "string",
+          "default": "",
+          "label": "辅助行列检测视觉模型名",
+          "tier": "advanced",
+          "planned": true
+        }
+      ]
+    },
+    {
+      "id": "generation",
+      "title": "多模态生图与画幅",
+      "description": "配置内置 visual.image_backend 生图后端协议、默认画幅分辨率、超时重试与任务队列上限。",
+      "icon": "sparkles",
+      "items": [
+        {
+          "key": "image_provider",
+          "type": "string",
+          "default": "google",
+          "label": "内置生图后端协议",
+          "hint": "选择内置 visual.image_backend 槽位调用的图像接口协议（支持 Google、OpenAI、xAI 与阿里云百炼 DashScope）。",
+          "options": [
+            "google",
+            "openai",
+            "xai",
+            "dashscope",
+            "mock"
+          ],
+          "labels": {
+            "google": "Google Gemini / Imagen",
+            "openai": "OpenAI Images 兼容",
+            "xai": "xAI (Grok Imagine)",
+            "dashscope": "阿里云百炼 (DashScope / 通义万相 / Qwen-Image)",
+            "mock": "本地模拟（测试用）"
+          },
+          "tier": "basic"
+        },
+        {
+          "key": "image_api_base",
+          "type": "string",
+          "default": "",
+          "label": "生图接口地址（Base URL）",
+          "hint": "留空使用官方默认接口地址；使用中转站或自建网关时可填写。",
+          "tier": "basic"
+        },
+        {
+          "key": "image_api_key",
+          "type": "string",
+          "default": "",
+          "label": "生图接口密钥（API Key）",
+          "hint": "留空提交将保留已保存密钥；不会在接口响应中明文回显。",
+          "secret": true,
+          "tier": "basic"
+        },
+        {
+          "key": "image_model",
+          "type": "string",
+          "default": "gemini-2.5-flash-image-preview",
+          "label": "默认生图模型名称",
+          "hint": "例如 gemini-2.5-flash-image-preview、gpt-image-1、grok-imagine-image、wan2.7-image-pro 或 qwen-image-2.0。",
+          "tier": "basic"
+        },
+        {
+          "key": "default_aspect_ratio",
+          "type": "string",
+          "default": "1:1",
+          "label": "默认输出画幅比例",
+          "options": [
+            "1:1",
+            "3:2",
+            "2:3",
+            "4:3",
+            "3:4",
+            "16:9",
+            "9:16",
+            "4:5",
+            "5:4"
+          ],
+          "tier": "basic"
+        },
+        {
+          "key": "default_resolution",
+          "type": "string",
+          "default": "1K",
+          "label": "默认输出清晰度档位",
+          "options": [
+            "1K",
+            "2K",
+            "4K"
+          ],
+          "labels": {
+            "1K": "1K 标准",
+            "2K": "2K 高清",
+            "4K": "4K 超清"
+          },
+          "tier": "basic"
+        },
+        {
+          "key": "proxy",
+          "type": "string",
+          "default": "",
+          "label": "生图请求代理地址",
+          "hint": "可选 HTTP/SOCKS 代理，例如 http://127.0.0.1:7890。",
+          "tier": "advanced"
+        },
+        {
+          "key": "preserve_reference_image_size",
+          "type": "bool",
+          "default": false,
+          "label": "改图保留参考图原尺寸比例",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "max_inline_image_size_mb",
+          "type": "float",
+          "default": 2.0,
+          "min": 0.2,
+          "max": 20.0,
+          "step": 0.2,
+          "label": "参考图内联 Base64 阈值（MB）",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "total_timeout",
+          "type": "int",
+          "default": 90,
+          "min": 10,
+          "max": 300,
+          "step": 5,
+          "label": "单次生图总超时（秒）",
+          "tier": "advanced"
+        },
+        {
+          "key": "max_attempts_per_key",
+          "type": "int",
+          "default": 3,
+          "min": 1,
+          "max": 10,
+          "step": 1,
+          "label": "单密钥最大重试次数",
+          "tier": "advanced"
+        },
+        {
+          "key": "enable_smart_retry",
+          "type": "bool",
+          "default": true,
+          "label": "启用智能指数退避重试",
+          "tier": "advanced"
+        },
+        {
+          "key": "generation_max_concurrency",
+          "type": "int",
+          "default": 3,
+          "min": 1,
+          "max": 16,
+          "step": 1,
+          "label": "全局生图最大并发数",
+          "tier": "advanced"
+        },
+        {
+          "key": "generation_max_queue_size",
+          "type": "int",
+          "default": 100,
+          "min": 4,
+          "max": 500,
+          "step": 4,
+          "label": "全局生图任务队列上限",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "batch_max_images_per_task",
+          "type": "int",
+          "default": 10,
+          "min": 1,
+          "max": 40,
+          "step": 1,
+          "label": "单次批量任务最多张数",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "batch_max_tasks",
+          "type": "int",
+          "default": 20,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "label": "批量队列最大任务条目数",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "batch_concurrency",
+          "type": "int",
+          "default": 3,
+          "min": 1,
+          "max": 10,
+          "step": 1,
+          "label": "批量生图并发度",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "history_enabled",
+          "type": "bool",
+          "default": true,
+          "label": "保存生图历史任务记录",
+          "tier": "advanced"
+        },
+        {
+          "key": "history_max_records",
+          "type": "int",
+          "default": 500,
+          "min": 20,
+          "max": 5000,
+          "step": 20,
+          "label": "生图历史最大保留条数",
+          "tier": "advanced"
+        },
+        {
+          "key": "image_cache_max_size_mb",
+          "type": "float",
+          "default": 256.0,
+          "min": 32.0,
+          "max": 4096.0,
+          "step": 32.0,
+          "label": "生成图缓存容量上限（MB）",
+          "tier": "advanced"
+        },
+        {
+          "key": "background_task_retention_hours",
+          "type": "int",
+          "default": 24,
+          "min": 1,
+          "max": 720,
+          "step": 1,
+          "label": "后台任务记录保留小时数",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "background_failure_notify_llm",
+          "type": "bool",
+          "default": true,
+          "label": "后台任务失败时回灌通知",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "show_duration_stats",
+          "type": "bool",
+          "default": true,
+          "label": "展示生图耗时统计",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "show_retry_stats",
+          "type": "bool",
+          "default": true,
+          "label": "展示重试次数统计",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "show_token_usage_stats",
+          "type": "bool",
+          "default": true,
+          "label": "展示 Token 用量统计",
+          "tier": "advanced",
+          "planned": true
+        }
+      ]
+    },
+    {
+      "id": "character_refs",
+      "title": "角色参考与一致性",
+      "description": "控制角色参考图隔离策略、多模态外观一致性核对与自动重绘。",
+      "icon": "user",
+      "items": [
+        {
+          "key": "character_check_enabled",
+          "type": "bool",
+          "default": false,
+          "label": "启用角色外观一致性核对",
+          "hint": "仅使用宿主允许的本地视觉模型核对角色参考图和输出图。Astra 的核心回复授权不适用于角色核对。",
+          "tier": "basic"
+        },
+        {
+          "key": "character_check_auto_redraw",
+          "type": "bool",
+          "default": true,
+          "label": "核对偏差时自动重画 1 次",
+          "tier": "advanced"
+        },
+        {
+          "key": "character_check_provider",
+          "type": "string",
+          "default": "",
+          "label": "角色核对多模态模型 ID",
+          "hint": "选择已登记的本地视觉模型。留空时由宿主校验默认模型。Astra 不支持此入口，未核对时不会自动重绘。",
+          "tier": "advanced"
+        },
+        {
+          "key": "character_check_timeout",
+          "type": "int",
+          "default": 60,
+          "min": 10,
+          "max": 180,
+          "step": 5,
+          "label": "角色核对超时上限（秒）",
+          "tier": "advanced"
+        },
+        {
+          "key": "character_check_max_images",
+          "type": "int",
+          "default": 2,
+          "min": 1,
+          "max": 6,
+          "step": 1,
+          "label": "单次最多核对生成图张数",
+          "tier": "advanced"
+        },
+        {
+          "key": "default_isolate_references",
+          "type": "bool",
+          "default": true,
+          "label": "绑定角色参考图时默认隔离",
+          "hint": "将标准参考图设为 reference 可见范围，避免被当成普通表情随机发出。",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "max_character_refs",
+          "type": "int",
+          "default": 8,
+          "min": 1,
+          "max": 12,
+          "step": 1,
+          "label": "单个角色最多绑定参考图数",
+          "tier": "advanced"
+        },
+        {
+          "key": "auto_avatar_reference",
+          "type": "bool",
+          "default": false,
+          "label": "允许自动拉取发送者头像作参考",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "reference_cross_session",
+          "type": "bool",
+          "default": false,
+          "label": "允许跨会话引用历史生成图",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "make_meme_daily_limit",
+          "type": "int",
+          "default": 10,
+          "min": 1,
+          "max": 200,
+          "step": 1,
+          "label": "单用户每日做表情额度",
+          "tier": "advanced",
+          "planned": true
+        }
+      ]
+    },
+    {
+      "id": "policy_joint",
+      "title": "媒体权限与联合回复",
+      "description": "配置回复模型联合选图预览、群聊白/黑名单与全局/会话生图限流。",
+      "icon": "shield",
+      "items": [
+        {
+          "key": "llm_joint_reply",
+          "type": "bool",
+          "default": true,
+          "label": "由回复模型联合决定文字与表情",
+          "hint": "在 before_reply_context 注入精选候选并在 after_reply_draft 自动解析 [MEME:id]。",
+          "tier": "basic"
+        },
+        {
+          "key": "joint_reply_max_preview_images",
+          "type": "int",
+          "default": 3,
+          "min": 0,
+          "max": 8,
+          "step": 1,
+          "label": "联合回复最多附带候选预览数",
+          "tier": "advanced"
+        },
+        {
+          "key": "joint_reply_preview_max_size",
+          "type": "int",
+          "default": 320,
+          "min": 96,
+          "max": 1024,
+          "step": 32,
+          "label": "联合回复预览最大边长（像素）",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "joint_reply_preview_format",
+          "type": "string",
+          "default": "webp",
+          "label": "联合回复预览编码格式",
+          "options": [
+            "webp",
+            "jpeg",
+            "png"
+          ],
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "joint_reply_preview_quality",
+          "type": "int",
+          "default": 75,
+          "min": 30,
+          "max": 100,
+          "step": 5,
+          "label": "联合回复预览压缩质量",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "joint_reply_preview_context_gate",
+          "type": "bool",
+          "default": true,
+          "label": "按严肃/技术语境门控表情注入",
+          "hint": "检测到报错、代码堆栈等严肃话题时自动跳过表情注入。",
+          "tier": "advanced"
+        },
+        {
+          "key": "preferences_enabled",
+          "type": "bool",
+          "default": true,
+          "label": "按群聊/人设持久化媒体偏好",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "decision_records_enabled",
+          "type": "bool",
+          "default": true,
+          "label": "记录媒体决策与发图回执",
+          "tier": "advanced",
+          "planned": true
+        },
+        {
+          "key": "record_retention_days",
+          "type": "int",
+          "default": 30,
+          "min": 1,
+          "max": 365,
+          "step": 1,
+          "label": "媒体决策记录保留天数",
+          "tier": "advanced"
+        },
+        {
+          "key": "max_records",
+          "type": "int",
+          "default": 5000,
+          "min": 100,
+          "max": 50000,
+          "step": 100,
+          "label": "决策与回执最大条数上限",
+          "tier": "advanced"
+        },
+        {
+          "key": "send_target_filter_mode",
+          "type": "string",
+          "default": "whitelist_first",
+          "label": "发表情名单优先级",
+          "options": [
+            "whitelist_first",
+            "blacklist_first"
+          ],
+          "labels": {
+            "whitelist_first": "白名单优先",
+            "blacklist_first": "黑名单优先"
+          },
+          "tier": "advanced"
+        },
+        {
+          "key": "send_target_whitelist",
+          "type": "list",
+          "default": [],
+          "label": "发表情允许群聊白名单",
+          "hint": "填入群号或 UMO；留空表示不限。",
+          "tier": "advanced"
+        },
+        {
+          "key": "send_target_blacklist",
+          "type": "list",
+          "default": [],
+          "label": "发表情禁用群聊黑名单",
+          "tier": "advanced"
+        },
+        {
+          "key": "steal_target_filter_mode",
+          "type": "string",
+          "default": "whitelist_first",
+          "label": "收图名单优先级",
+          "options": [
+            "whitelist_first",
+            "blacklist_first"
+          ],
+          "labels": {
+            "whitelist_first": "白名单优先",
+            "blacklist_first": "黑名单优先"
+          },
+          "tier": "advanced"
+        },
+        {
+          "key": "steal_target_whitelist",
+          "type": "list",
+          "default": [],
+          "label": "自动收图允许群聊白名单",
+          "tier": "advanced"
+        },
+        {
+          "key": "steal_target_blacklist",
+          "type": "list",
+          "default": [],
+          "label": "自动收图禁用群聊黑名单",
+          "tier": "advanced"
+        },
+        {
+          "key": "group_limit_mode",
+          "type": "string",
+          "default": "none",
+          "label": "生图群聊限制模式",
+          "options": [
+            "none",
+            "whitelist",
+            "blacklist"
+          ],
+          "labels": {
+            "none": "不限制",
+            "whitelist": "仅白名单群",
+            "blacklist": "排除黑名单群"
+          },
+          "tier": "advanced"
+        },
+        {
+          "key": "group_limit_list",
+          "type": "list",
+          "default": [],
+          "label": "生图限制群号列表",
+          "tier": "advanced"
+        },
+        {
+          "key": "global_rate_limit_enabled",
+          "type": "bool",
+          "default": false,
+          "label": "启用生图全局限流",
+          "tier": "advanced"
+        },
+        {
+          "key": "global_rate_limit_period_seconds",
+          "type": "int",
+          "default": 60,
+          "min": 5,
+          "max": 3600,
+          "step": 5,
+          "label": "全局限流时间周期（秒）",
+          "tier": "advanced"
+        },
+        {
+          "key": "global_rate_limit_max_requests",
+          "type": "int",
+          "default": 5,
+          "min": 1,
+          "max": 200,
+          "step": 1,
+          "label": "全局周期最大生图次数",
+          "tier": "advanced"
+        },
+        {
+          "key": "default_rate_limit_enabled",
+          "type": "bool",
+          "default": false,
+          "label": "启用单会话默认限流",
+          "tier": "advanced"
+        },
+        {
+          "key": "default_rate_limit_period_seconds",
+          "type": "int",
+          "default": 60,
+          "min": 5,
+          "max": 3600,
+          "step": 5,
+          "label": "单会话限流周期（秒）",
+          "tier": "advanced"
+        },
+        {
+          "key": "default_rate_limit_max_requests",
+          "type": "int",
+          "default": 5,
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "label": "单会话周期最大生图次数",
+          "tier": "advanced"
+        }
+      ]
+    }
+  ]
+}
