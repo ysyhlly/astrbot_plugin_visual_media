@@ -139,7 +139,10 @@ def register_visual_api(
         return {"status": "ok", **page}
 
     async def _collect_gallery_sticker(*, scope_mode: str, origin_scope: str, **fields: Any) -> tuple[StickerEntry, bool]:
-        entry, created = await library.collect_sticker(scope_mode=scope_mode, origin_scope=origin_scope, **fields)
+        # The upload form preselects public even for batch retries. Review is a separate action.
+        entry, created = await library.collect_sticker(
+            scope_mode=scope_mode, origin_scope=origin_scope, promote_pending=False, **fields
+        )
         if not created and scope_mode == "group":
             check_duplicate_group(entry, origin_scope)
         elif not created and entry.scope_mode != scope_mode:

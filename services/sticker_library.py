@@ -29,6 +29,7 @@ from ..models import MediaPreference, StickerEntry, StickerSearchResult
 from ..store import VisualStore
 from ..store.gallery import ensure_gallery
 from .gallery_archive import GalleryArchive
+from .gallery_pools import check_insert_capacity
 from .gallery_scan import GalleryScan
 from .gallery_scope import edit_scope
 from .pending_pool import PendingPool
@@ -131,14 +132,18 @@ class StickerLibraryService:
         scenes: Any = None,
         emotions: Any = None,
         character: str = "",
-        scope_mode: str = "public",
+        scope_mode: str | None = None,
         origin_scope: str = "",
         allow_visual_dup: bool = False,
         phash_threshold: int | None = None,
         automatic_pending: bool = False,
+        promote_pending: bool = True,
     ) -> tuple[StickerEntry, bool]:
         """Ingest a sticker with SHA-256 and pHash deduplication.
 
+        Omitting the scope defaults new stickers to public without approving duplicates.
+        Only an explicit public upload can promote an exact pending match. Callers
+        with a preselected public target can opt out and require separate review.
         Returns ``(entry, created)`` where ``created=False`` indicates an existing duplicate.
         """
         if automatic_pending and scope_mode != "pending":
@@ -149,14 +154,14 @@ class StickerLibraryService:
             image_base64=image_base64,
             file_path=file_path,
         )
-        if scope_mode not in VALID_SCOPE_MODES:
+        scope = "public" if scope_mode is None else scope_mode
+        if scope not in VALID_SCOPE_MODES:
             raise ValueError("无效的表情可见范围。")
-        scope = scope_mode
+        publish = promote_pending and scope_mode == "public"
         sha256 = hashlib.sha256(data).hexdigest()
         existing = None if automatic_pending else self.store.get_sticker_by_sha256(sha256)
         if existing is not None:
-            # Uploading an identical file is not an explicit review decision.
-            return existing, False
+            return await self._exact_duplicate(existing, publish)
 
         width, height, fmt, phash = await asyncio.to_thread(inspect_image_bytes, data)
         eff_threshold = (
@@ -202,9 +207,33 @@ class StickerLibraryService:
             return await self.pending.add(entry, data, None if allow_visual_dup else eff_threshold)
         duplicate = await asyncio.to_thread(self._insert_sticker, entry, data)
         if duplicate is not None:
-            return duplicate, False
+            return await self._exact_duplicate(duplicate, publish)
         await self.refresh_embedding(entry)
         return entry, True
+
+    async def _exact_duplicate(self, entry: StickerEntry, publish: bool) -> tuple[StickerEntry, bool]:
+        if publish and entry.scope_mode == "pending" and not entry.sticker_id.startswith("pick_"):
+            entry, promoted = await asyncio.to_thread(self._publish_pending, entry)
+            if promoted:
+                self.pending.invalidate()
+                await self.refresh_embedding(entry)
+        return entry, False
+
+    def _publish_pending(self, expected: StickerEntry) -> tuple[StickerEntry, bool]:
+        """Recheck identity, visibility and capacity under the same SQLite writer."""
+        with self.store.pending_transaction() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            current = self.store.get_sticker_by_sha256(expected.sha256)
+            if current is None or current.sticker_id != expected.sticker_id:
+                raise ValueError("待审图片已变更，请刷新后重试。")
+            if current.scope_mode != "pending":
+                return current, False
+            current.scope_mode, current.origin_scope = "public", ""
+            check_insert_capacity(db, current, self._cfg())
+            current.updated_at = time.time()
+            self.store.upsert_sticker(current)
+            return current, True
 
     def _insert_sticker(self, entry: StickerEntry, data: bytes) -> StickerEntry | None:
         """A retry can overlap the first request after both passed the fast SHA check."""
@@ -222,7 +251,6 @@ class StickerLibraryService:
                 if db.execute("SELECT 1 FROM gallery_reserved WHERE sha256=?", (entry.sha256,)).fetchone():
                     raise ValueError("此图已隔离，请从隔离区恢复。")
                 if entry.scope_mode in {"group", "public"}:
-                    from .gallery_pools import check_insert_capacity
                     check_insert_capacity(db, entry, self._cfg())
                 self.store.upsert_sticker(entry)
             committed = True

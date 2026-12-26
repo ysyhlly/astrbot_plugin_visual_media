@@ -298,6 +298,7 @@ def register_studio_routes(
             tags=p.get("tags"),
             character=str(p.get("character") or job.character_key),
             scope_mode=str(p.get("scope_mode") or "public"),
+            promote_pending=False,
             allow_visual_dup=_as_bool(p.get("allow_visual_dup"), True),
         )
         return {"status": "ok", "created": created, "sticker": entry.to_dict()}
