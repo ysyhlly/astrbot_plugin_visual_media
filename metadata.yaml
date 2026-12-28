@@ -1,7 +1,7 @@
 name: astrbot_plugin_visual_media
 display_name: 群间视觉 · Visual Media
 desc: 群间 v2 视觉表达扩展：整合表情包收集与混合检索、统一表情切图器、角色参考形象与多模态生图改图。
-version: 2.5.2+local.20261226.1
+version: 2.5.3
 author: ysyhlly
 repo: https://github.com/ysyhlly/astrbot_plugin_visual_media
 astrbot_version: ">=4.29.4,<5"

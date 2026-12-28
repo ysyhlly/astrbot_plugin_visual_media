@@ -1,7 +1,6 @@
 {
-  "build_id": "65e280428164af85",
+  "build_id": "c7a24fb4cd13b5a5",
   "files": {
-    ".gitattributes": "23302dd90b8bb74b44d365fafef8df20f809b61cb347023951ecf60a88a29651",
     "README.md": "1df59ca8257f146d39fa0c87a1f4462ef5d653685ed446c612495993f60b8f5a",
     "__init__.py": "0e7d2f79888b0c6669db4b26113d30ad3fb46e3be3f47b3f97aa236997c36fd3",
     "_conf_schema.json": "8b386bc0476dd0224ac28d68c26ebd1b38831f96d25f7361f0513ca827c205bf",
@@ -10,14 +9,14 @@
     "character_check.py": "871037bcdb05f35c043848e3dfbb1ec8c503fa54633598cd615cda821978e339",
     "config_schema.json": "34b1b67384a4fbe09e72edb3290b76371bbd3c9df9048f47491329f24bf7ef08",
     "cover.png": "e85868606836fd3e9804323f67c82e38b6c6b47928509e968d33b5aa8e5b122f",
-    "defaults.py": "59b7b9a32cd13acf853c9e28e27e63ead2b2e383a128ae16257f9d51bfd3552e",
+    "defaults.py": "3854c4c95d35dfe9c50404a44b8037d511b122624f11a7180fee927e6b5767b6",
     "licenses/previous/LICENSE": "f440d399276dcbd8a845dee6e873a54c1f59ff44b502b45f3bc9352224ed5789",
     "licenses/previous/THIRD_PARTY_NOTICES.md": "98e0a0a50676aaa46b8fd7df767c091850545b312dd94f01bfebc3017e15daf3",
     "licenses/previous/licenses/generation-LICENSE": "f440d399276dcbd8a845dee6e873a54c1f59ff44b502b45f3bc9352224ed5789",
     "licenses/previous/licenses/stealer-LICENSE": "f440d399276dcbd8a845dee6e873a54c1f59ff44b502b45f3bc9352224ed5789",
     "logo.png": "5e0854a0cf27eba86efa811a4d97823ecd6f0a744e2ec4a673be9caa04be8918",
     "main.py": "0e246d61fb3077f7e64008aee2a958e5d4ef71b58b580aaea9180ccb06328009",
-    "metadata.yaml": "f12e74ecd9d12a8d12fe321179b72e31e30e1b113be4f503897568a8e1fb1cac",
+    "metadata.yaml": "b02ca6567d246217ba707cb98991a5b2548db83530ba4de3f6e569a7c7618348",
     "models.py": "9598c4314c28d3751a5cad50c7e7cdbaf3a3494743a2e9ba9911a7c293b2d319",
     "requirements.txt": "5266f467c723d2d654b4fe688afa92d99f0c0db13a93e278c03573a2e01e0f4c",
     "runtime.py": "2ee446dffd3c7f66d03bfaa210c6fb728b102791616b90b36811bbee539da1c1",
@@ -59,5 +58,5 @@
     "4.30.3",
     "4.30.5"
   ],
-  "version": "2.5.2+local.20261226.1"
+  "version": "2.5.3"
 }
