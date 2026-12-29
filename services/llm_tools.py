@@ -384,7 +384,7 @@ class VisualToolSuite(LegacyIntake):
             def persist(sid=sid, details=details, status=status):
                 self.feedback_store.record_delivery(scope_key, sid, **details)
                 if status == "sent" and callable(getattr(self.library, "record_sent", None)):
-                    self.library.record_sent(sid, scope_key=scope_key)
+                    self.library.record_sent(sid, scope_key=event.umo or scope_key)
 
             if status == "sent" and isinstance(self.feedback_store, StickerFeedbackStore):
                 if not self.feedback_store.confirm_once(event.umo, receipts, persist):
@@ -473,7 +473,7 @@ class VisualToolSuite(LegacyIntake):
         if self._cfg().get("sticker_intake") == "persona_qq":
             self.intake.submit(event, attachments)
             return
-        await self._legacy_collect(event, scope_key, attachments)
+        await self._legacy_collect(event, event.umo or event.group_id, attachments)
 
     # ── LLM Tool Wrappers ─────────────────────────────────────────────────
 

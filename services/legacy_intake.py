@@ -58,7 +58,10 @@ class LegacyIntake:
     async def _legacy_collect(self, event: TurnEvent, scope_key: str, attachments: list[Any]) -> None:
         cfg = self._cfg()
         persona_id = event.persona_id
-        target_scope_mode = "group" if cfg.get("audit_required") is False else "pending"
+        parts = scope_key.split(":")
+        known_group = (len(parts) == 3 and bool(parts[0]) and parts[1].lower() in {"groupmessage", "group"}
+                       and bool(event.group_id) and parts[2] in (event.group_id, f"{event.sender_id}_{event.group_id}"))
+        target_scope_mode = "group" if known_group and cfg.get("audit_required") is False else "pending"
         if not await self._collection_allowed(scope_key, persona_id, target_scope_mode):
             return
         items = [dict(it) for it in attachments[:3] if isinstance(it, dict)]

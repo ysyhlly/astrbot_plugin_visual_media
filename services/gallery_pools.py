@@ -21,14 +21,24 @@ def _limits(cfg: dict[str, Any]) -> tuple[int, int]:
     return int(cfg.get("max_reg_num", 100)), int(cfg.get("max_disk_mb", 256)) * MB
 
 
-def check_insert_capacity(db: sqlite3.Connection, entry: StickerEntry, cfg: dict[str, Any]) -> None:
+def check_insert_capacity(db: sqlite3.Connection, entry: StickerEntry, cfg: dict[str, Any], *, previous: str = "") -> None:
     """Reject overflow at the writer instead of evicting unrelated originals."""
+    if entry.scope_mode == previous:
+        return
+    if entry.scope_mode == "pending":
+        from .pending_pool import PendingLimitReached, PendingPool
+        limits = (int(cfg.get("steal_pool_capacity", 200)), int(cfg.get("max_pending_disk_mb", 128)) * MB)
+        if not PendingPool._fits(db, limits, entry.byte_size):
+            raise PendingLimitReached("待审核池的数量或登记容量已满，请先处理待审图片。")
+        return
+    if entry.scope_mode not in {"group", "public"}:
+        return
     count_limit, size_limit = _limits(cfg)
     groups, size = db.execute(
         "SELECT count(*) FILTER (WHERE scope_mode='group'),coalesce(sum(max(byte_size,0)),0) "
         "FROM stickers WHERE scope_mode IN ('group','public')"
     ).fetchone()
-    if size_limit > 0 and size + entry.byte_size > size_limit:
+    if previous not in {"group", "public"} and size_limit > 0 and size + entry.byte_size > size_limit:
         raise ValueError("正式库剩余登记容量不足，未删除已有图片。")
     if entry.scope_mode == "group" and count_limit > 0 and groups >= count_limit:
         raise ValueError("群聊限定图片数量已达上限，未删除已有图片。")

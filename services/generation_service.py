@@ -15,6 +15,7 @@ from ..character_check import unchecked, unsupported_reason
 from ..defaults import DEFAULT_JOB_TIMEOUT, MAX_CHARACTER_REFS, SUPPORTED_ASPECT_RATIOS, normalize_image_provider
 from ..models import CharacterProfile, ImageGenRequest, ImageGenResult, ImageJob
 from ..store import VisualStore
+from .character_references import canonical, update_profile
 from .generation_inputs import (
     backend_identity,
     check_outputs,
@@ -25,6 +26,7 @@ from .generation_inputs import (
 )
 from .image_backends import BuiltinImageBackend, CharacterChecker
 from .image_protocols_extra import _XAI_ASPECT_RATIOS
+from .job_recovery import reconcile
 from .sticker_library import StickerLibraryService
 
 _KEY_RE = re.compile(r"^[\w-]{1,64}$")
@@ -65,6 +67,8 @@ class GenerationService:
         self._recent_jobs: dict[str, ImageJob] = {}
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._stopped: bool = False
+        self._running: set[str] = set()
+        reconcile(store)
         self._gen_sem: asyncio.Semaphore | None = None
         self._gen_sem_limit: int = 0
         self._gen_sem_loop_id: int = 0
@@ -77,7 +81,10 @@ class GenerationService:
         )
 
     def stop(self) -> None:
+        if self._stopped:
+            return
         self._stopped = True
+        reconcile(self.store)
         for task in list(self._bg_tasks):
             if not task.done():
                 task.cancel()
@@ -87,9 +94,10 @@ class GenerationService:
         return self._stopped or bool(getattr(self.handle, "disposed", False))
 
     def _remember_job(self, job: ImageJob, *, persist: bool) -> None:
+        if self._is_disposed():
+            return
         if persist:
-            if not self._is_disposed():
-                self.store.upsert_job(job)
+            self.store.upsert_job(job)
             self._recent_jobs.pop(job.job_id, None)
             return
         if len(self._recent_jobs) >= 64 and job.job_id not in self._recent_jobs:
@@ -166,8 +174,6 @@ class GenerationService:
         if not isinstance(raw_refs, list) or len(raw_refs) > max_refs:
             raise ValueError(f"At most {max_refs} reference images allowed.")
         refs = list(dict.fromkeys(str(r).strip() for r in raw_refs if str(r or "").strip()))
-        for ref_id in refs:
-            self.resolve_reference_path(ref_id)
 
         isolate = bool(data.get("isolate_references", False))
         profile = CharacterProfile(
@@ -179,19 +185,7 @@ class GenerationService:
             isolate_references=isolate,
             updated_at=time.time(),
         )
-        self.store.upsert_character(profile)
-
-        if isolate and refs:
-            for ref_id in refs:
-                entry = self.store.get_sticker(ref_id) or self.store.get_sticker_by_sha256(ref_id)
-                if entry is not None:
-                    changes: dict[str, Any] = {}
-                    if entry.scope_mode != "reference":
-                        changes["scope_mode"] = "reference"
-                    if not entry.character:
-                        changes["character"] = key
-                    if changes:
-                        await self.library.update_sticker(entry.sticker_id, changes)
+        update_profile(self, key, profile)
         return profile
 
     def list_characters(self) -> list[CharacterProfile]:
@@ -201,21 +195,7 @@ class GenerationService:
         return self.store.get_character(key)
 
     def delete_character(self, key: str, *, restore_references: bool = True) -> bool:
-        profile = self.store.get_character(key)
-        deleted = self.store.delete_character(key)
-        if deleted and restore_references and profile is not None and profile.references:
-            still_referenced: set[str] = set()
-            for other in self.store.list_characters():
-                still_referenced.update(other.references)
-            for ref_id in profile.references:
-                if ref_id in still_referenced:
-                    continue
-                entry = self.store.get_sticker(ref_id) or self.store.get_sticker_by_sha256(ref_id)
-                if entry is not None and entry.scope_mode == "reference":
-                    entry.scope_mode = "public"
-                    entry.updated_at = time.time()
-                    self.store.upsert_sticker(entry)
-        return deleted
+        return update_profile(self, key, None, restore=restore_references)
 
     async def update_character_references(
         self,
@@ -229,6 +209,8 @@ class GenerationService:
         if profile is None:
             raise KeyError(f"Character profile not found: {key}")
         clean_ids = list(dict.fromkeys(str(s).strip() for s in sticker_ids if str(s or "").strip()))
+        clean_ids = canonical(self.store, clean_ids)
+        profile.references = canonical(self.store, profile.references)
         if action == "attach":
             refs = list(dict.fromkeys([*profile.references, *clean_ids]))
         elif action == "detach":
@@ -302,6 +284,8 @@ class GenerationService:
         old = self.get_job(job_id)
         if old is None:
             raise KeyError(f"Generation job not found: {job_id}")
+        if job_id in self._running or old.status not in {"completed", "failed"}:
+            raise ValueError("任务仍在执行，请在任务结束后重试。")
         req, profile = restore_inputs(self, old)
         retry = dict(old.retry_snapshot or {})
         return await self._submit_prepared(
@@ -312,6 +296,8 @@ class GenerationService:
         job = self.get_job(job_id)
         if job is None:
             return False
+        if job_id in self._running or job.status not in {"completed", "failed"}:
+            raise ValueError("任务仍在执行，请在任务结束后删除。")
         cached = self._recent_jobs.pop(job_id, None)
         deleted = self.store.delete_job(job_id) or cached is not None
         if deleted and remove_files:
@@ -421,10 +407,6 @@ class GenerationService:
     ) -> ImageJob:
         cfg = self._cfg()
         run_character_check = retry.get("run_check")
-        if self.limits is not None:
-            allowed, reason = self.limits.check_allowed(group_id=requester_scope, user_id=requester_user)
-            if not allowed:
-                raise PermissionError(reason)
         now = time.time()
         job = ImageJob(
             job_id=f"job_{uuid.uuid4().hex[:12]}", mode=req.mode, status="queued", prompt=prompt,
@@ -433,9 +415,20 @@ class GenerationService:
             reference_paths=list(req.reference_paths), requester_scope=requester_scope, requester_user=requester_user,
             created_at=now, updated_at=now, retry_snapshot=retry,
         )
-        self._remember_job(job, persist=bool(cfg.get("history_enabled", True)))
-        if self.limits is not None:
-            self.limits.record_job(group_id=requester_scope, user_id=requester_user, job_id=job.job_id)
+        if self._is_disposed():
+            raise RuntimeError("视觉服务已停止。")
+        save_history = bool(cfg.get("history_enabled", True))
+        with self.store.pending_transaction() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            if self.limits is not None:
+                allowed, reason = self.limits.check_allowed(group_id=requester_scope, user_id=requester_user)
+                if not allowed:
+                    raise PermissionError(reason)
+            db.execute("INSERT INTO generation_reservations VALUES (?,0)", (job.job_id,))
+            self._remember_job(job, persist=save_history)
+            if self.limits is not None:
+                self.limits.record_job(group_id=requester_scope, user_id=requester_user, job_id=job.job_id)
 
         if background:
             should_check = self.checker.enabled if run_character_check is None else bool(run_character_check)
@@ -446,11 +439,13 @@ class GenerationService:
             bg_timeout = 2.0 * base_timeout + 2.0 * check_buf if (has_check and auto_redraw) else base_timeout + check_buf
 
             def _on_drop() -> None:
-                if self.limits is not None and not self._is_disposed():
-                    self.limits.release_job(job.job_id)
-                if job.status in {"queued", "running"}:
-                    job.status, job.error, job.updated_at = "failed", "background_cancelled", time.time()
-                    self._remember_job(job, persist=bool(cfg.get("history_enabled", True)))
+                if not self._is_disposed() and job.status == "queued":
+                    with self.store.pending_transaction() as db:
+                        if self.limits is not None:
+                            self.limits.release_job(job.job_id)
+                        db.execute("DELETE FROM generation_reservations WHERE job_id=?", (job.job_id,))
+                        job.status, job.error, job.updated_at = "failed", "background_cancelled", time.time()
+                        self._remember_job(job, persist=save_history)
 
             async def _run_bg() -> ImageJob:
                 if self._is_disposed():
@@ -460,7 +455,8 @@ class GenerationService:
                     self._bg_tasks.add(task)
                 try:
                     return await self._execute_job(
-                        job, req, profile, run_character_check, requester_user=requester_user, quota_reserved=True
+                        job, req, profile, run_character_check, requester_user=requester_user, quota_reserved=True,
+                        persist=save_history,
                     )
                 finally:
                     if task is not None:
@@ -473,14 +469,13 @@ class GenerationService:
             except TypeError:
                 accepted = self.handle.llm.submit_background(_run_bg, name=f"visual:{job.job_id}", timeout=bg_timeout)
             if not accepted:
-                if self.limits is not None and not self._is_disposed():
-                    self.limits.release_job(job.job_id)
+                _on_drop()
                 job.status, job.error, job.updated_at = "failed", "background_queue_full", time.time()
-                self._remember_job(job, persist=bool(cfg.get("history_enabled", True)))
+                self._remember_job(job, persist=save_history)
             return job
 
         return await self._execute_job(
-            job, req, profile, run_character_check, requester_user=requester_user, quota_reserved=True
+            job, req, profile, run_character_check, requester_user=requester_user, quota_reserved=True, persist=save_history,
         )
 
     async def _check_character(self, job: ImageJob, profile: CharacterProfile) -> dict[str, Any]:
@@ -500,13 +495,13 @@ class GenerationService:
     async def _execute_job(
         self, job: ImageJob, req: ImageGenRequest, profile: CharacterProfile | None, run_character_check: bool | None,
         *, requester_user: str = "", timeout_override: float | None = None, quota_reserved: bool = False,
+        persist: bool | None = None,
     ) -> ImageJob:
         cfg = self._cfg()
-        save_history = bool(cfg.get("history_enabled", True))
+        save_history = bool(cfg.get("history_enabled", True)) if persist is None else persist
         if self._is_disposed():
             return job
-        job.status, job.updated_at = "running", time.time()
-        self._remember_job(job, persist=save_history)
+        self._running.add(job.job_id)
 
         invoke_timeout = (
             float(timeout_override) if timeout_override is not None
@@ -514,12 +509,19 @@ class GenerationService:
         )
         try:
             async with self._get_gen_semaphore():
+                if self._is_disposed():
+                    raise asyncio.CancelledError
+                job.status, job.updated_at = "running", time.time()
+                with self.store.pending_transaction() as db:
+                    db.execute("UPDATE generation_reservations SET submitted=1 WHERE job_id=?", (job.job_id,))
+                    self._remember_job(job, persist=save_history)
                 raw_result = await self.handle.slots.invoke("visual.image_backend", req, timeout=invoke_timeout)
             result = self._normalize_result(raw_result)
             job.status, job.output_paths = "completed", list(result.output_paths)
             job.text_response = result.text_response
             job.provider_id, job.model = result.provider_id or job.provider_id, result.model or job.model
 
+            self._remember_job(job, persist=save_history)
             if self.limits is not None and not quota_reserved and not self._is_disposed():
                 self.limits.record_job(group_id=job.requester_scope, user_id=requester_user, job_id=job.job_id)
 
@@ -553,7 +555,7 @@ class GenerationService:
                 await asyncio.to_thread(self._prune_generated_cache_and_history)
         except asyncio.CancelledError:
             if not (job.status == "completed" and job.output_paths):
-                if self.limits is not None and quota_reserved and not self._is_disposed():
+                if job.status == "queued" and self.limits is not None and quota_reserved and not self._is_disposed():
                     self.limits.release_job(job.job_id)
                 job.status, job.error = "failed", "timeout"
             raise
@@ -563,8 +565,12 @@ class GenerationService:
                     self.limits.release_job(job.job_id)
                 job.status, job.error = "failed", str(exc)[:500]
         finally:
+            self._running.discard(job.job_id)
             job.updated_at = time.time()
-            self._remember_job(job, persist=save_history)
+            if not self._is_disposed():
+                with self.store.pending_transaction() as db:
+                    self._remember_job(job, persist=save_history)
+                    db.execute("DELETE FROM generation_reservations WHERE job_id=?", (job.job_id,))
         return job
 
     @staticmethod

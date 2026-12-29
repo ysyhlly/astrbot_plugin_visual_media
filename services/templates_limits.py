@@ -220,6 +220,8 @@ class QuotaLimitService:
                 if not group_id or (rule["scope_id"] and rule["scope_id"] not in group_cands):
                     continue
                 target_ids = group_cands
+                if rule["scope_id"].count(":") == 2:
+                    target_ids = {rule["scope_id"]}
             elif rule["scope_type"] == "user":
                 if not user_id or (rule["scope_id"] and rule["scope_id"] != user_id):
                     continue

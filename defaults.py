@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 PLUGIN_ID = "visual_media"
-PLUGIN_VERSION = "2.5.3"
+PLUGIN_VERSION = "2.6.3"
 API_PREFIX = "/api/dynamics/visual"
 OFFICIAL_TAB_ID = "visual"
 OFFICIAL_TAB_ORDER = 40
@@ -88,13 +88,12 @@ def scope_candidates(raw_scope: str) -> set[str]:
     if not clean:
         return set()
     cands = {clean}
-    if ":" in clean:
-        parts = clean.split(":")
-        tail = parts[-1].strip()
-        if tail:
-            cands.add(tail)
-        if len(parts) >= 3 and parts[0].strip() and tail:
-            cands.add(f"{parts[0].strip()}:{tail}")
+    parts = clean.split(":")
+    if len(parts) == 3 and parts[1].lower() in {"groupmessage", "group"}:
+        group = parts[-1].rsplit("_", 1)[-1]
+        cands.update((group, f"group:{group}", f"{parts[0]}:{group}", f"{parts[0]}:GroupMessage:{group}"))
+    elif len(parts) == 2 and parts[0] == "group":
+        cands.add(parts[1])
     return cands
 
 
@@ -105,9 +104,11 @@ def scopes_match(scope_a: str, scope_b: str) -> bool:
     if a == b:
         return True
     pa, pb = a.split(":"), b.split(":")
-    if len(pa) >= 3 and len(pb) >= 3 and pa[1].strip() and pb[1].strip() and pa[1].strip() != pb[1].strip():
-        return False
-    return bool(scope_candidates(a) & scope_candidates(b))
+    if len(pa) >= 3 and len(pb) >= 3:
+        if pa[0] != pb[0] or pa[1].lower() not in {"groupmessage", "group"} or pb[1].lower() not in {"groupmessage", "group"}:
+            return False
+        return pa[2] == pb[2]
+    return a in scope_candidates(b) or b in scope_candidates(a)
 
 
 def sticker_scope_matches(origin: str, current: str) -> bool:

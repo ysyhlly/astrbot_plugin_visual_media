@@ -17,7 +17,6 @@ from .defaults import (
     OFFICIAL_TAB_ID,
     OFFICIAL_TAB_ORDER,
 )
-from .models import StickerEntry
 from .services import (
     GenerationService,
     PromptTemplateService,
@@ -26,7 +25,8 @@ from .services import (
     StickerSplitter,
 )
 from .services.gallery_pools import inventory, pending_page
-from .services.gallery_scope import check_duplicate_group, upload_scope
+from .services.gallery_scope import upload_scope
+from .services.split_commit import collect_gallery_sticker, commit_pieces
 from .services.sticker_utils import sniff_image_mime
 from .store import VisualStore
 
@@ -138,17 +138,6 @@ def register_visual_api(
         )
         return {"status": "ok", **page}
 
-    async def _collect_gallery_sticker(*, scope_mode: str, origin_scope: str, **fields: Any) -> tuple[StickerEntry, bool]:
-        # The upload form preselects public even for batch retries. Review is a separate action.
-        entry, created = await library.collect_sticker(
-            scope_mode=scope_mode, origin_scope=origin_scope, promote_pending=False, **fields
-        )
-        if not created and scope_mode == "group":
-            check_duplicate_group(entry, origin_scope)
-        elif not created and entry.scope_mode != scope_mode:
-            raise ValueError("重复图片的可见范围不同，请在图库中核对原图。")
-        return entry, created
-
     async def upload_sticker(
         query: dict[str, Any] | None = None,
         body: dict[str, Any] | None = None,
@@ -157,7 +146,7 @@ def register_visual_api(
         p = _merge_params(query, body, kwargs)
         if p.get("file_path"):
             raise ValueError("REST API does not accept raw file_path; send image_base64.")
-        entry, created = await _collect_gallery_sticker(
+        entry, created = await collect_gallery_sticker(library,
             image_bytes=_validate_image_bytes_param(p.get("image_bytes")),
             image_base64=str(p.get("image_base64") or ""),
             category=str(p.get("category") or "general"),
@@ -254,7 +243,7 @@ def register_visual_api(
                 results.append({"index": idx, "ok": False, "error": "raw_file_path_not_allowed"})
                 continue
             try:
-                entry, created = await _collect_gallery_sticker(
+                entry, created = await collect_gallery_sticker(library,
                     image_bytes=_validate_image_bytes_param(raw.get("image_bytes")),
                     image_base64=str(raw.get("image_base64") or ""),
                     category=str(raw.get("category") or default_cat),
@@ -421,7 +410,7 @@ def register_visual_api(
         items: list[dict[str, Any]] = []
         for piece in pieces:
             if save_to_lib:
-                entry, _ = await _collect_gallery_sticker(
+                entry, _ = await collect_gallery_sticker(library,
                     image_bytes=piece.image_bytes,
                     category=str(p.get("category") or "general"),
                     character=str(p.get("character") or ""),
@@ -448,42 +437,7 @@ def register_visual_api(
             raise ValueError("items must be a non-empty list of selected split pieces.")
         if len(raw_items) > 64:
             raise ValueError("每次最多保存 64 张切片，请分批提交。")
-        # Keep the original successful sticker list. Only receipts are positional,
-        # including malformed inputs, failed writes and exact duplicates.
-        saved: list[dict[str, Any]] = []
-        receipts: list[dict[str, Any]] = []
-        for idx, raw in enumerate(raw_items):
-            if not isinstance(raw, dict):
-                receipts.append({"index": idx, "ok": False, "error": "切片格式无效"})
-                continue
-            b64 = str(raw.get("image_base64") or raw.get("preview_base64") or "").strip()
-            if not b64:
-                receipts.append({"index": idx, "ok": False, "error": "缺少切片图片"})
-                continue
-            try:
-                entry, created = await _collect_gallery_sticker(
-                    image_base64=b64,
-                    category=str(raw.get("category") or p.get("category") or "general"),
-                    description=str(raw.get("description") or ""),
-                    overlay_text=str(raw.get("overlay_text") or ""),
-                    tags=raw.get("tags") if raw.get("tags") is not None else p.get("tags"),
-                    character=str(raw.get("character") or p.get("character") or ""),
-                    **upload_scope(raw, p),
-                    allow_visual_dup=True,
-                )
-            except ValueError as exc:
-                receipts.append({"index": idx, "ok": False, "error": str(exc)[:160]})
-                continue
-            except Exception:
-                # Do not expose file paths or database details in a per-piece error.
-                receipts.append({"index": idx, "ok": False, "error": "保存失败，请重试"})
-                continue
-            saved.append(entry.to_dict())
-            receipts.append({"index": idx, "ok": True, "created": created, "sticker_id": entry.sticker_id})
-        return {
-            "status": "ok", "saved_count": len(saved), "failed_count": len(raw_items) - len(saved),
-            "items": saved, "receipts": receipts,
-        }
+        return await commit_pieces(library, raw_items, p)
 
     async def get_sticker_preview(
         query: dict[str, Any] | None = None,

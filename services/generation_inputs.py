@@ -11,6 +11,7 @@ from chat_dynamics.sdk import BUILTIN_PROVIDER_ID
 
 from ..defaults import MAX_CHARACTER_REFS, REFERENCE_LIMITS
 from ..models import CharacterProfile, ImageGenRequest, ImageJob
+from .character_references import canonical
 
 if TYPE_CHECKING:
     from .generation_service import GenerationService
@@ -151,8 +152,9 @@ def restore_inputs(service: GenerationService, job: ImageJob) -> tuple[ImageGenR
     if job.character_key and profile is None:
         raise ValueError("角色档案已移除，请重新选择角色后提交。")
     try:
+        current_refs = set(canonical(service.store, profile.references)) if profile else set()
         for index, (path, ref_id) in enumerate(zip(job.reference_paths, data["source_ids"], strict=True)):
-            if index >= data["character_start"] and (not profile or ref_id not in profile.references):
+            if index >= data["character_start"] and (not profile or canonical(service.store, [ref_id])[0] not in current_refs):
                 raise ValueError("character reference removed")
             current = service.resolve_reference_path(ref_id) if ref_id else service._validate_allowed_path(path)
             if current != Path(path):

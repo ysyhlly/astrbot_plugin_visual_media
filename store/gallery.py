@@ -26,6 +26,11 @@ CREATE TRIGGER IF NOT EXISTS gallery_no_reuse BEFORE INSERT ON stickers
 WHEN EXISTS (SELECT 1 FROM gallery_reserved WHERE sticker_id=NEW.sticker_id OR sha256=NEW.sha256)
 BEGIN SELECT RAISE(ABORT, 'archived sticker'); END;
 
+CREATE TABLE IF NOT EXISTS isolated_references (
+    sticker_id TEXT PRIMARY KEY REFERENCES stickers(sticker_id) ON DELETE CASCADE,
+    previous_scope TEXT NOT NULL,
+    previous_character TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS gallery_version (singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
 INSERT OR IGNORE INTO gallery_version VALUES(1, 0);
 CREATE TABLE IF NOT EXISTS gallery_changes (sticker_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);

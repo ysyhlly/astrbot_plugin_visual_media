@@ -500,7 +500,7 @@ class VisualStore(SQLiteStore):
         if max_records <= 0:
             return 0
         cur = self.execute(
-            "DELETE FROM generation_jobs WHERE job_id NOT IN "
+            "DELETE FROM generation_jobs WHERE status IN ('completed','failed') AND job_id NOT IN "
             "(SELECT job_id FROM generation_jobs ORDER BY created_at DESC LIMIT ?)",
             (int(max_records),),
         )

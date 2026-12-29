@@ -276,10 +276,20 @@ class StickerLibraryService:
         return False
 
     async def update_sticker(self, sticker_id: str, changes: dict[str, Any], *, gallery: bool = False) -> StickerEntry:
-        entry = self.store.get_sticker(sticker_id)
-        if entry is None:
-            raise KeyError(f"Sticker not found: {sticker_id}")
+        with self.store.pending_transaction() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            entry = self.store.get_sticker(sticker_id)
+            if entry is None:
+                raise KeyError(f"Sticker not found: {sticker_id}")
+            self._edit_sticker(db, entry, changes, gallery)
+        await self.refresh_embedding(entry)
+        return entry
+
+    def _edit_sticker(self, db, entry, changes, gallery):
+        previous = entry.scope_mode
         entry.scope_mode, entry.origin_scope = edit_scope(entry, changes, gallery=gallery)
+        check_insert_capacity(db, entry, self._cfg(), previous=previous)
         if "category" in changes and changes["category"]:
             entry.category = str(changes["category"]).strip()[:32]
         if "description" in changes:
@@ -300,8 +310,6 @@ class StickerLibraryService:
         self.store.upsert_sticker(entry)
         if "scope_mode" in changes:
             self.pending.invalidate()
-        await self.refresh_embedding(entry)
-        return entry
 
     def delete_sticker(self, sticker_id: str, *, remove_file: bool = False) -> bool:
         entry = self.store.get_sticker(sticker_id)
@@ -460,20 +468,22 @@ class StickerLibraryService:
         if action == "update":
             patch = dict(changes or {})
             add_tags = normalize_labels(patch.pop("add_tags", None), max_items=MAX_TAGS)
-            if "scope_mode" in patch or "origin_scope" in patch:
-                # Fail a mixed selection before changing any of its valid entries.
+            updated = []
+            with self.store.pending_transaction() as db:
+                if not db.in_transaction:
+                    db.execute("BEGIN IMMEDIATE")
                 for sid in ids:
-                    if current := self.store.get_sticker(sid):
-                        edit_scope(current, patch, gallery=True)
-            for sid in ids:
-                entry = self.store.get_sticker(sid)
-                if entry is None:
-                    continue
-                item_patch = dict(patch)
-                if add_tags and "tags" not in item_patch:
-                    item_patch["tags"] = normalize_labels([*entry.tags, *add_tags], max_items=MAX_TAGS)
-                await self.update_sticker(sid, item_patch, gallery=True)
-                affected.append(sid)
+                    entry = self.store.get_sticker(sid)
+                    if entry is None:
+                        continue
+                    item_patch = dict(patch)
+                    if add_tags and "tags" not in item_patch:
+                        item_patch["tags"] = normalize_labels([*entry.tags, *add_tags], max_items=MAX_TAGS)
+                    self._edit_sticker(db, entry, item_patch, True)
+                    updated.append(entry)
+                    affected.append(sid)
+            for entry in updated:
+                await self.refresh_embedding(entry)
             return {"action": "update", "affected": len(affected), "sticker_ids": affected}
         raise ValueError(f"Unsupported batch action: {action}")
 

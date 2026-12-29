@@ -15,6 +15,7 @@ from . import command_images
 from .generation_inputs import recent_edit
 from .generation_service import GenerationService
 from .qq_sticker import try_send_qq_sticker_for_event
+from .split_commit import commit_pieces
 from .sticker_library import StickerLibraryService
 from .sticker_splitter import StickerSplitter
 from .sticker_utils import sniff_image_mime
@@ -547,16 +548,18 @@ class VisualCommandService:
         audit_req = True if raw_audit is None else bool(raw_audit)
         target_scope_mode = "pending" if audit_req else "group"
         max_pieces = max_grid * max_grid
-        saved_ids: list[str] = []
-        for piece in pieces[:max_pieces]:
-            entry, _ = await self.library.collect_sticker(
-                image_bytes=piece.image_bytes,
-                scope_mode=target_scope_mode,
-                origin_scope=scope,
-                allow_visual_dup=True,
-            )
-            saved_ids.append(entry.sticker_id)
-        if saved_ids and getattr(self.generation, "limits", None) is not None:
+        result = await commit_pieces(
+            self.library, [{"image_bytes": piece.image_bytes} for piece in pieces[:max_pieces]],
+            {"scope_mode": target_scope_mode, "origin_scope": scope}, command=True,
+        )
+        created, duplicate, failed = result["created_count"], result["duplicate_count"], result["failed_count"]
+        if created and getattr(self.generation, "limits", None) is not None:
             self.generation.limits.record_job(group_id=scope, user_id=user, job_id=f"split_{uuid.uuid4().hex[:10]}")
-        hint = "（待管理员在后台审核后启用）" if target_scope_mode == "pending" else "（已归属本群图库）"
-        return {"ok": True, "text": f"切图完成，已入库 {len(saved_ids)} 张表情{hint}。", "count": len(saved_ids)}
+        hint = ""
+        if created:
+            hint = "（待管理员在后台审核后启用）" if audit_req else "（已归属本群图库）"
+        if failed:
+            hint += "。" + next(r["error"] for r in result["receipts"] if not r["ok"])
+        return {"ok": bool(created or duplicate or not failed), "count": created, "created_count": created,
+                "duplicate_count": duplicate, "failed_count": failed,
+                "text": f"切图完成，新增 {created} 张，重复 {duplicate} 张，失败 {failed} 张{hint}。"}

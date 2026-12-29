@@ -81,7 +81,7 @@ class PersonaIntake:
                 or self._epochs.get(scope.umo, 0) != epoch or time.monotonic() - scope.created > _MAX_AGE):
             return False
         return self.owner._target_allowed(
-            scope.origin, mode=str(cfg.get("steal_target_filter_mode", "whitelist_first")),
+            scope.umo, mode=str(cfg.get("steal_target_filter_mode", "whitelist_first")),
             whitelist=list(cfg.get("steal_target_whitelist") or []), blacklist=list(cfg.get("steal_target_blacklist") or []),
         )
 
@@ -89,7 +89,7 @@ class PersonaIntake:
         if not self._enabled(scope, epoch):
             return False
         with self.library.store.pending_transaction():
-            pref = self.library.store.get_preference(scope.group, scope.persona)
+            pref = self.library.store.get_preference(scope.umo, scope.persona)
             return pref is None or (pref.auto_collect and pref.allow_stickers and pref.frequency != "off")
 
     def _skip(self, reason: str) -> None:
