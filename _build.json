@@ -1,7 +1,7 @@
 {
-  "build_id": "067eb4f5cba7d675",
+  "build_id": "89e9bf922437e442",
   "files": {
-    "README.md": "9c6ac588c6d0c8da579f3b2443599a1a4551f7c2b33a26da98ce3639a9c377a2",
+    "README.md": "b5a3c009da0efda6038668f92fecfcf282f47f7fba106457c0517847c10516d2",
     "__init__.py": "0e7d2f79888b0c6669db4b26113d30ad3fb46e3be3f47b3f97aa236997c36fd3",
     "_conf_schema.json": "8b386bc0476dd0224ac28d68c26ebd1b38831f96d25f7361f0513ca827c205bf",
     "api.py": "86a09ee40c01c72feb105e0c849b4dc90bc7c5cddd8dcf876e7195678e83d242",
@@ -9,14 +9,14 @@
     "character_check.py": "871037bcdb05f35c043848e3dfbb1ec8c503fa54633598cd615cda821978e339",
     "config_schema.json": "1cc14af2c0d6f223fbe35ada310ca3d82aabe974892a4cccdae4fadf32fcb39d",
     "cover.png": "e85868606836fd3e9804323f67c82e38b6c6b47928509e968d33b5aa8e5b122f",
-    "defaults.py": "a7419d3d5afbb7a81534dddd8b439208f439ccd899acc0acbf14ebde11dcae73",
+    "defaults.py": "ab3bfdc421d6c0007f71322e27fa37c085a6426109508816617f505628b084cc",
     "licenses/previous/LICENSE": "f440d399276dcbd8a845dee6e873a54c1f59ff44b502b45f3bc9352224ed5789",
     "licenses/previous/THIRD_PARTY_NOTICES.md": "98e0a0a50676aaa46b8fd7df767c091850545b312dd94f01bfebc3017e15daf3",
     "licenses/previous/licenses/generation-LICENSE": "f440d399276dcbd8a845dee6e873a54c1f59ff44b502b45f3bc9352224ed5789",
     "licenses/previous/licenses/stealer-LICENSE": "f440d399276dcbd8a845dee6e873a54c1f59ff44b502b45f3bc9352224ed5789",
     "logo.png": "5e0854a0cf27eba86efa811a4d97823ecd6f0a744e2ec4a673be9caa04be8918",
     "main.py": "0e246d61fb3077f7e64008aee2a958e5d4ef71b58b580aaea9180ccb06328009",
-    "metadata.yaml": "f6f285ac6fe52dd9d980c15eb4b5ed15174963c5fd8c506bacd0381968d8b361",
+    "metadata.yaml": "8341a3cbaf3e3baae724aa37e41e0e776267cc8645ea9b3ef968e64eb20cc8ba",
     "models.py": "9598c4314c28d3751a5cad50c7e7cdbaf3a3494743a2e9ba9911a7c293b2d319",
     "requirements.txt": "5266f467c723d2d654b4fe688afa92d99f0c0db13a93e278c03573a2e01e0f4c",
     "runtime.py": "2ee446dffd3c7f66d03bfaa210c6fb728b102791616b90b36811bbee539da1c1",
@@ -58,7 +58,8 @@
   "image_host": "4.30.3",
   "module": "astrbot_plugin_visual_media",
   "tested_hosts": [
+    "4.30.3",
     "4.30.5"
   ],
-  "version": "2.6.3"
+  "version": "2.7.0"
 }
